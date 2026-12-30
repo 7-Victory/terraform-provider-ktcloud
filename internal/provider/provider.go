@@ -34,6 +34,8 @@ type providerModel struct {
 	Zone             types.String `tfsdk:"zone"`
 	Username         types.String `tfsdk:"username"`
 	Password         types.String `tfsdk:"password"`
+	APIKey           types.String `tfsdk:"api_key"`
+	SecretKey        types.String `tfsdk:"secret_key"`
 	DomainID         types.String `tfsdk:"domain_id"`
 	ProjectName      types.String `tfsdk:"project_name"`
 	Insecure         types.Bool   `tfsdk:"insecure"`
@@ -48,24 +50,36 @@ func (p *ktcloudProvider) Metadata(_ context.Context, _ provider.MetadataRequest
 
 func (p *ktcloudProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "kt cloud @D Platform Open API 용 Terraform Provider 입니다.",
+		MarkdownDescription: "kt cloud D플랫폼 / G플랫폼 Open API 용 Terraform Provider 입니다. `zone` 값으로 플랫폼이 결정됩니다.",
 		Attributes: map[string]schema.Attribute{
 			"api_base": schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "API 기본 도메인. 기본값 `https://api.ucloudbiz.olleh.com`. 환경변수 `KTCLOUD_API_BASE`.",
 			},
 			"zone": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Zone 약어. `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS). 환경변수 `KTCLOUD_ZONE`.",
+				Optional: true,
+				MarkdownDescription: "D플랫폼: `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS). " +
+					"G플랫폼: `kor-central-a`, `kor-central-b`, `kor-seoul-m`, `kor-ha`, `kor-seoul-m2`, `g-g1`, " +
+					"`enterprise-security`, `finance`. 환경변수 `KTCLOUD_ZONE`.",
 			},
 			"username": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "kt cloud 포털 사용자 ID. 환경변수 `KTCLOUD_USERNAME`.",
+				MarkdownDescription: "(D플랫폼) kt cloud 포털 사용자 ID. 환경변수 `KTCLOUD_USERNAME`.",
 			},
 			"password": schema.StringAttribute{
 				Optional:            true,
 				Sensitive:           true,
-				MarkdownDescription: "kt cloud 포털 비밀번호. 환경변수 `KTCLOUD_PASSWORD`.",
+				MarkdownDescription: "(D플랫폼) kt cloud 포털 비밀번호. 환경변수 `KTCLOUD_PASSWORD`.",
+			},
+			"api_key": schema.StringAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				MarkdownDescription: "(G플랫폼) 콘솔의 API Key 메뉴에서 확인한 API Key. 환경변수 `KTCLOUD_API_KEY`.",
+			},
+			"secret_key": schema.StringAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				MarkdownDescription: "(G플랫폼) 콘솔의 API Key 메뉴에서 확인한 Secret Key. 환경변수 `KTCLOUD_SECRET_KEY`.",
 			},
 			"domain_id": schema.StringAttribute{
 				Optional:            true,
@@ -118,9 +132,23 @@ func (p *ktcloudProvider) Configure(ctx context.Context, req provider.ConfigureR
 	if zone == "" {
 		resp.Diagnostics.AddError(
 			"zone 설정 누락",
-			"provider 블록의 `zone` 또는 환경변수 `KTCLOUD_ZONE` 을 설정하세요. (예: d1)",
+			"provider 블록의 `zone` 또는 환경변수 `KTCLOUD_ZONE` 을 설정하세요. (예: d1, kor-seoul-m2)",
 		)
+		return
 	}
+
+	if client.IsGZone(zone) {
+		configureGPlatform(client.GConfig{
+			APIBase:   apiBase,
+			Zone:      zone,
+			APIKey:    firstNonEmpty(stringValue(cfg.APIKey), os.Getenv("KTCLOUD_API_KEY")),
+			SecretKey: firstNonEmpty(stringValue(cfg.SecretKey), os.Getenv("KTCLOUD_SECRET_KEY")),
+			Insecure:  insecure,
+			Timeout:   timeout,
+		}, resp)
+		return
+	}
+
 	if username == "" {
 		resp.Diagnostics.AddError(
 			"username 설정 누락",
@@ -172,6 +200,9 @@ func (p *ktcloudProvider) Resources(_ context.Context) []func() resource.Resourc
 		NewKeypairResource,
 		NewVolumeResource,
 		NewVolumeAttachmentResource,
+		NewGServerResource,
+		NewGVolumeResource,
+		NewGVolumeAttachmentResource,
 	}
 }
 
@@ -180,6 +211,11 @@ func (p *ktcloudProvider) DataSources(_ context.Context) []func() datasource.Dat
 		NewFlavorsDataSource,
 		NewImagesDataSource,
 		NewNetworksDataSource,
+		NewGZonesDataSource,
+		NewGProductTypesDataSource,
+		NewGAccountsDataSource,
+		NewGServersDataSource,
+		NewGVolumesDataSource,
 	}
 }
 

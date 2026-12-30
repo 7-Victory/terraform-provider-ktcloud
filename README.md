@@ -1,6 +1,7 @@
 # terraform-provider-ktcloud
 
-kt cloud **@D Platform** Open API 용 Terraform Provider 입니다.
+kt cloud **D플랫폼**과 **G플랫폼** Open API 용 Terraform Provider 입니다.
+G플랫폼 사용법은 [G플랫폼](#g플랫폼) 절을 참고하세요.
 [terraform-plugin-framework](https://github.com/hashicorp/terraform-plugin-framework) 기반, Protocol v6.
 
 kt cloud @D Platform 의 Open API 는 RESTful 방식이며 OpenStack API 와 호환됩니다.
@@ -23,6 +24,14 @@ kt cloud @D Platform 의 Open API 는 RESTful 방식이며 OpenStack API 와 호
 | Data Source | `ktcloud_flavors` | VM 스펙 목록 |
 | Data Source | `ktcloud_images` | OS 이미지 목록 |
 | Data Source | `ktcloud_networks` | 네트워크(Tier) 목록 |
+| Resource | `ktcloud_g_server` | (G플랫폼) 가상 서버(VM) |
+| Data Source | `ktcloud_g_zones` | (G플랫폼) Zone 목록 |
+| Data Source | `ktcloud_g_product_types` | (G플랫폼) VM 상품 목록 |
+| Data Source | `ktcloud_g_accounts` | (G플랫폼) 계정 정보 |
+| Resource | `ktcloud_g_volume` | (G플랫폼) 추가 볼륨 |
+| Resource | `ktcloud_g_volume_attachment` | (G플랫폼) 볼륨 ↔ VM 연결 |
+| Data Source | `ktcloud_g_servers` | (G플랫폼) 기존 VM 목록 |
+| Data Source | `ktcloud_g_volumes` | (G플랫폼) 기존 볼륨 목록 |
 
 ---
 
@@ -38,9 +47,11 @@ provider "ktcloud" {
 
 | 인자 | 필수 | 환경변수 | 기본값 | 설명 |
 |---|---|---|---|---|
-| `zone` | ✅ | `KTCLOUD_ZONE` | – | `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS) |
-| `username` | ✅ | `KTCLOUD_USERNAME` | – | 포털 사용자 ID |
-| `password` | ✅ | `KTCLOUD_PASSWORD` | – | 포털 비밀번호 (sensitive) |
+| `zone` | ✅ | `KTCLOUD_ZONE` | – | `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS). G플랫폼 zone 은 [G플랫폼](#g플랫폼) 참고 |
+| `username` | D ✅ | `KTCLOUD_USERNAME` | – | 포털 사용자 ID |
+| `password` | D ✅ | `KTCLOUD_PASSWORD` | – | 포털 비밀번호 (sensitive) |
+| `api_key` | G ✅ | `KTCLOUD_API_KEY` | – | G플랫폼 API Key (sensitive) |
+| `secret_key` | G ✅ | `KTCLOUD_SECRET_KEY` | – | G플랫폼 Secret Key (sensitive) |
 | `api_base` | | `KTCLOUD_API_BASE` | `https://api.ucloudbiz.olleh.com` | API 도메인 |
 | `domain_id` | | `KTCLOUD_DOMAIN_ID` | `default` | 인증 domain id |
 | `project_name` | | `KTCLOUD_PROJECT_NAME` | `username` 과 동일 | 인증 scope project name |
@@ -198,6 +209,52 @@ data "ktcloud_networks" "dmz" {
 
 > ⚠️ 일부 항목(외부 업링크 등, `type = "ENT"`)은 `id`(refId)가 비어 있습니다. VM에
 > 연결할 땐 `id`가 비어있지 않은 항목만 쓰세요.
+
+---
+
+## G플랫폼
+
+`zone`에 G플랫폼 zone을 지정하면 G플랫폼 API를 사용합니다. D플랫폼과 인증 방식이 달라 `username`/`password` 대신 콘솔의 API Key 메뉴에서 확인한 키를 씁니다.
+
+```bash
+export KTCLOUD_API_KEY='...'
+export KTCLOUD_SECRET_KEY='...'
+```
+
+```hcl
+provider "ktcloud" {
+  zone = "kor-seoul-m2"
+}
+```
+
+| Zone Group | `zone` 값 | API |
+|---|---|---|
+| 1 | `kor-central-a`, `kor-central-b`, `kor-seoul-m`, `kor-ha` | `/server/v1/client/api` |
+| 2 | `kor-seoul-m2`, `enterprise-security`, `finance` | `/server/v2/client/api` |
+| 공공(G-Cloud) | `g-g1` | `/gserver/v1/client/api` |
+
+- `g-g1`(G-G1)은 일반 Open API 가이드에 없는 공공 Zone이라 [G-cloud server API 매뉴얼](https://gcloud.kt.com/manual/G-cloud%20server%20API%20devguide_v1.4.5%20%28160503%29.pdf)의 주소를 사용합니다. API에서는 `G-G1`이 아니라 **`g-DMZ`와 `g-priv` 두 Zone**으로 나오므로, `ktcloud_g_zones`로 조회해 원하는 쪽의 ID를 `zone_id`에 쓰세요. VM과 볼륨 목록에서는 `g-DMZ`가 `g-pub`이라는 이름으로 나오지만 ID는 같습니다.
+- provider의 `zone`은 API 주소를 고르는 값입니다. VM이 실제로 만들어질 위치는 `ktcloud_g_server.zone_id`로 지정합니다.
+- D플랫폼 리소스와 G플랫폼(`ktcloud_g_*`) 리소스는 서로 다른 provider 설정이 필요합니다. 함께 쓰려면 `alias`로 provider를 두 개 선언하세요.
+- G플랫폼 API는 **초당 1건**으로 제한되어 Provider가 호출 간격을 자동으로 조절합니다. G플랫폼 provider를 `alias`로 여러 개 쓰거나 여러 Terraform을 동시에 실행하면 간격이 서로 조절되지 않습니다.
+- 실제 계정으로는 **조회만 검증**했습니다 (`kor-seoul-m`, `kor-seoul-m2`, `g-g1`). VM과 볼륨의 생성/변경/삭제/연결은 공식 API 규격과 모의 서버로만 검증했습니다.
+
+```hcl
+data "ktcloud_g_product_types" "small" {
+  zone_id               = var.zone_id   # ktcloud_g_zones 로 조회
+  product_code_contains = "2x4"
+}
+
+resource "ktcloud_g_server" "web" {
+  zone_id      = var.zone_id
+  product_code = "${var.product_code}_rootonly"   # Seoul M2 는 조회한 코드 뒤에 "_rootonly" 를 붙임
+  name         = "web-01"
+}
+```
+
+삭제할 때는 VM 을 정지한 뒤 삭제하고, `service_offering_id` 를 바꾸면 VM 이 재시작됩니다.
+전체 인자는 [docs/resources/g_server.md](docs/resources/g_server.md), 예제는
+[examples/g-platform](examples/g-platform/main.tf) 를 참고하세요.
 
 ---
 

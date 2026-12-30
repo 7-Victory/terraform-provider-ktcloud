@@ -1,12 +1,12 @@
 ---
 page_title: "ktcloud Provider"
 description: |-
-  kt cloud @D Platform Open API 용 Terraform Provider.
+  kt cloud D플랫폼 / G플랫폼 Open API 용 Terraform Provider.
 ---
 
 # ktcloud Provider
 
-kt cloud **@D Platform** Open API 용 Terraform Provider입니다. [terraform-plugin-framework](https://github.com/hashicorp/terraform-plugin-framework) 기반, Protocol v6로 동작합니다.
+kt cloud **D플랫폼**과 **G플랫폼** Open API 용 Terraform Provider입니다. [terraform-plugin-framework](https://github.com/hashicorp/terraform-plugin-framework) 기반, Protocol v6로 동작합니다.
 
 kt cloud @D Platform의 Open API는 RESTful 방식이며 OpenStack API와 호환됩니다. 인증은 `POST /{zone}/identity/auth/tokens`로 토큰을 발급받고, 이후 모든 요청의 `X-Auth-Token` 헤더에 그 토큰을 실어 보내는 구조입니다. 토큰 유효시간은 60분이며, 이 Provider가 만료 5분 전과 `401` 응답 시 자동으로 재발급합니다.
 
@@ -42,9 +42,11 @@ export KTCLOUD_ZONE='d1'
 ### Optional
 
 - `api_base` (String) API 기본 도메인. 기본값 `https://api.ucloudbiz.olleh.com`. 환경변수 `KTCLOUD_API_BASE`.
-- `zone` (String) Zone 약어. `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS). 환경변수 `KTCLOUD_ZONE`. 실질적으로는 필수값입니다 — 비어 있으면 인증 단계에서 에러가 납니다.
-- `username` (String) kt cloud 포털 사용자 ID. 환경변수 `KTCLOUD_USERNAME`. 실질적으로는 필수값입니다.
-- `password` (String, Sensitive) kt cloud 포털 비밀번호. 환경변수 `KTCLOUD_PASSWORD`. 실질적으로는 필수값입니다.
+- `zone` (String) Zone 약어. `d1`(DX-M1), `d2`(DX-Central), `gd1`(DX-G), `gd4`(DX-G-YS). G플랫폼 zone은 [G플랫폼](#g플랫폼) 절 참고. 환경변수 `KTCLOUD_ZONE`. 실질적으로는 필수값입니다 — 비어 있으면 인증 단계에서 에러가 납니다.
+- `username` (String) kt cloud 포털 사용자 ID. 환경변수 `KTCLOUD_USERNAME`. D플랫폼에서는 필수값입니다.
+- `password` (String, Sensitive) kt cloud 포털 비밀번호. 환경변수 `KTCLOUD_PASSWORD`. D플랫폼에서는 필수값입니다.
+- `api_key` (String, Sensitive) G플랫폼 API Key. 환경변수 `KTCLOUD_API_KEY`. G플랫폼에서는 필수값입니다.
+- `secret_key` (String, Sensitive) G플랫폼 Secret Key. 환경변수 `KTCLOUD_SECRET_KEY`. G플랫폼에서는 필수값입니다.
 - `domain_id` (String) 인증 domain id. 기본값 `default`. 환경변수 `KTCLOUD_DOMAIN_ID`.
 - `project_name` (String) 인증 scope의 project name. 미지정 시 `username`과 동일하게 사용합니다. 환경변수 `KTCLOUD_PROJECT_NAME`.
 - `insecure` (Boolean) TLS 인증서 검증을 건너뜁니다. 테스트 용도로만 사용하세요. 환경변수 `KTCLOUD_INSECURE`.
@@ -62,6 +64,41 @@ export KTCLOUD_ZONE='d1'
 | Data Source | [`ktcloud_flavors`](data-sources/flavors.md) | VM 스펙 목록 |
 | Data Source | [`ktcloud_images`](data-sources/images.md) | OS 이미지 목록 |
 | Data Source | [`ktcloud_networks`](data-sources/networks.md) | 네트워크(Tier) 목록 |
+| Resource | [`ktcloud_g_server`](resources/g_server.md) | (G플랫폼) 가상 서버(VM) |
+| Data Source | [`ktcloud_g_zones`](data-sources/g_zones.md) | (G플랫폼) Zone 목록 |
+| Data Source | [`ktcloud_g_product_types`](data-sources/g_product_types.md) | (G플랫폼) VM 상품 목록 |
+| Data Source | [`ktcloud_g_accounts`](data-sources/g_accounts.md) | (G플랫폼) 계정 정보 |
+| Resource | [`ktcloud_g_volume`](resources/g_volume.md) | (G플랫폼) 추가 볼륨 |
+| Resource | [`ktcloud_g_volume_attachment`](resources/g_volume_attachment.md) | (G플랫폼) 볼륨 ↔ VM 연결 |
+| Data Source | [`ktcloud_g_servers`](data-sources/g_servers.md) | (G플랫폼) 기존 VM 목록 |
+| Data Source | [`ktcloud_g_volumes`](data-sources/g_volumes.md) | (G플랫폼) 기존 볼륨 목록 |
+
+## G플랫폼
+
+`zone`에 G플랫폼 zone을 지정하면 G플랫폼 API를 사용합니다. D플랫폼과 인증 방식이 달라 `username`/`password` 대신 콘솔의 API Key 메뉴에서 확인한 키를 씁니다.
+
+```bash
+export KTCLOUD_API_KEY='...'
+export KTCLOUD_SECRET_KEY='...'
+```
+
+```hcl
+provider "ktcloud" {
+  zone = "kor-seoul-m2"
+}
+```
+
+| Zone Group | `zone` 값 | API |
+|---|---|---|
+| 1 | `kor-central-a`, `kor-central-b`, `kor-seoul-m`, `kor-ha` | `/server/v1/client/api` |
+| 2 | `kor-seoul-m2`, `enterprise-security`, `finance` | `/server/v2/client/api` |
+| 공공(G-Cloud) | `g-g1` | `/gserver/v1/client/api` |
+
+- `g-g1`(G-G1)은 일반 Open API 가이드에 없는 공공 Zone이라 [G-cloud server API 매뉴얼](https://gcloud.kt.com/manual/G-cloud%20server%20API%20devguide_v1.4.5%20%28160503%29.pdf)의 주소를 사용합니다. API에서는 `G-G1`이 아니라 **`g-DMZ`와 `g-priv` 두 Zone**으로 나오므로, `ktcloud_g_zones`로 조회해 원하는 쪽의 ID를 `zone_id`에 쓰세요. VM과 볼륨 목록에서는 `g-DMZ`가 `g-pub`이라는 이름으로 나오지만 ID는 같습니다.
+- provider의 `zone`은 API 주소를 고르는 값입니다. VM이 실제로 만들어질 위치는 `ktcloud_g_server.zone_id`로 지정합니다.
+- D플랫폼 리소스와 G플랫폼(`ktcloud_g_*`) 리소스는 서로 다른 provider 설정이 필요합니다. 함께 쓰려면 `alias`로 provider를 두 개 선언하세요.
+- G플랫폼 API는 **초당 1건**으로 제한되어 Provider가 호출 간격을 자동으로 조절합니다. G플랫폼 provider를 `alias`로 여러 개 쓰거나 여러 Terraform을 동시에 실행하면 간격이 서로 조절되지 않습니다.
+- 실제 계정으로는 **조회만 검증**했습니다 (`kor-seoul-m`, `kor-seoul-m2`, `g-g1`). VM과 볼륨의 생성/변경/삭제/연결은 공식 API 규격과 모의 서버로만 검증했습니다.
 
 ## 알아두어야 할 것
 

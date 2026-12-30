@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -46,16 +45,7 @@ func (d *flavorsDataSource) Metadata(_ context.Context, req datasource.MetadataR
 }
 
 func (d *flavorsDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-	c, ok := req.ProviderData.(*client.Client)
-	if !ok {
-		resp.Diagnostics.AddError("Provider 데이터 타입 오류",
-			fmt.Sprintf("*client.Client 를 기대했으나 %T 를 받았습니다.", req.ProviderData))
-		return
-	}
-	d.client = c
+	d.client = dPlatformClient(req.ProviderData, &resp.Diagnostics)
 }
 
 func (d *flavorsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
@@ -149,16 +139,7 @@ func (d *imagesDataSource) Metadata(_ context.Context, req datasource.MetadataRe
 }
 
 func (d *imagesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-	c, ok := req.ProviderData.(*client.Client)
-	if !ok {
-		resp.Diagnostics.AddError("Provider 데이터 타입 오류",
-			fmt.Sprintf("*client.Client 를 기대했으나 %T 를 받았습니다.", req.ProviderData))
-		return
-	}
-	d.client = c
+	d.client = dPlatformClient(req.ProviderData, &resp.Diagnostics)
 }
 
 func (d *imagesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
@@ -255,16 +236,7 @@ func (d *networksDataSource) Metadata(_ context.Context, req datasource.Metadata
 }
 
 func (d *networksDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-	c, ok := req.ProviderData.(*client.Client)
-	if !ok {
-		resp.Diagnostics.AddError("Provider 데이터 타입 오류",
-			fmt.Sprintf("*client.Client 를 기대했으나 %T 를 받았습니다.", req.ProviderData))
-		return
-	}
-	d.client = c
+	d.client = dPlatformClient(req.ProviderData, &resp.Diagnostics)
 }
 
 func (d *networksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
