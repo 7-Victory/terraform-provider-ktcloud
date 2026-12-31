@@ -91,6 +91,51 @@ func GCloudDiskOfferingID(sizeGB int64) (string, bool) {
 	return id, ok
 }
 
+// GVolumeProductCode 는 볼륨 종류(HDD/SSD)와 크기를 상품 약어(productcode)로 바꿉니다.
+// iops 가 0 이 아니면 SSD-Provisioned 상품입니다. zone 에서 만들 수 없는 조합이면 오류입니다.
+func (c *GClient) GVolumeProductCode(volumeType string, sizeGB, iops int64) (string, error) {
+	zone := c.cfg.Zone
+	small := sizeGB >= 10 && sizeGB <= 300 && sizeGB%10 == 0
+	hundreds := func(from, to int64) bool { return sizeGB >= from && sizeGB <= to && sizeGB%100 == 0 }
+
+	switch volumeType {
+	case "HDD":
+		if iops != 0 {
+			return "", fmt.Errorf("iops 는 SSD 에만 지정할 수 있습니다")
+		}
+		if zone == "kor-seoul-m2" {
+			if !small && !hundreds(400, 800) {
+				return "", fmt.Errorf("이 zone 의 HDD 는 10~300GB(10 단위), 400~800GB(100 단위)만 가능합니다. 입력값: %d", sizeGB)
+			}
+		} else if !small && sizeGB != 500 {
+			return "", fmt.Errorf("HDD 는 10~300GB(10 단위), 500GB 만 가능합니다. 입력값: %d", sizeGB)
+		}
+		return fmt.Sprintf("STG %dG", sizeGB), nil
+
+	case "SSD":
+		if zone == "kor-central-a" || zone == "kor-central-b" {
+			return "", fmt.Errorf("KOR-Central A/B 에서는 SSD 볼륨을 만들 수 없습니다")
+		}
+		if iops == 0 {
+			if zone == "kor-seoul-m" {
+				return "", fmt.Errorf("KOR-Seoul M 의 SSD 볼륨은 iops 를 지정해야 만들 수 있습니다")
+			}
+			if !small && !hundreds(400, 500) {
+				return "", fmt.Errorf("SSD 는 10~300GB(10 단위), 400GB, 500GB 만 가능합니다. 입력값: %d", sizeGB)
+			}
+		} else {
+			if iops < 6000 || iops > 20000 || iops%1000 != 0 {
+				return "", fmt.Errorf("iops 는 6000~20000 사이 1000 단위여야 합니다. 입력값: %d", iops)
+			}
+			if !hundreds(100, 800) {
+				return "", fmt.Errorf("iops 를 지정한 SSD 는 100~800GB(100 단위)만 가능합니다. 입력값: %d", sizeGB)
+			}
+		}
+		return fmt.Sprintf("SSD %dG", sizeGB), nil
+	}
+	return "", fmt.Errorf("볼륨 종류는 HDD 또는 SSD 여야 합니다. 입력값: %q", volumeType)
+}
+
 // GVolume 은 볼륨 상세 정보입니다.
 type GVolume struct {
 	ID             string     `json:"id"`
@@ -106,6 +151,8 @@ type GVolume struct {
 	ServerName     string     `json:"vmname"`
 	DeviceID       FlexString `json:"deviceid"`
 	Destroyed      FlexString `json:"destroyed"`
+	UsagePlan      string     `json:"usageplantype"`
+	Tags           GTags      `json:"tags"`
 	Created        string     `json:"created"`
 }
 
@@ -167,6 +214,36 @@ func (c *GClient) GetVolume(ctx context.Context, id string) (*GVolume, error) {
 		return v, nil
 	}
 	return nil, nil
+}
+
+// GetRootVolume 은 VM 의 루트 볼륨을 조회합니다.
+func (c *GClient) GetRootVolume(ctx context.Context, serverID string) (*GVolume, error) {
+	vols, err := c.ListVolumes(ctx, map[string]string{"virtualmachineid": serverID})
+	if err != nil {
+		return nil, err
+	}
+	for i := range vols {
+		if vols[i].Type == "ROOT" && vols[i].ServerID == serverID {
+			return &vols[i], nil
+		}
+	}
+	return nil, fmt.Errorf("VM %s 의 루트 볼륨을 찾을 수 없습니다", serverID)
+}
+
+// UpdateVolumeUsagePlan 은 추가 볼륨의 요금제를 변경합니다. (hourly / monthly)
+func (c *GClient) UpdateVolumeUsagePlan(ctx context.Context, id, plan string) error {
+	var res struct {
+		Success FlexString `json:"success"`
+		Text    FlexString `json:"text"`
+	}
+	if err := c.Call(ctx, "updateUsagePlanTypeForServer",
+		map[string]string{"id": id, "type": "volume", "planType": plan}, &res); err != nil {
+		return err
+	}
+	if res.Success != "true" {
+		return fmt.Errorf("요금제 변경이 거부되었습니다: %s", res.Text)
+	}
+	return nil
 }
 
 // AttachVolume 은 볼륨 연결을 요청하고 Job ID 를 반환합니다. deviceID 가 비어 있으면 자동 할당됩니다.

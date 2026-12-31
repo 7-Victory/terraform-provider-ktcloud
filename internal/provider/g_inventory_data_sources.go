@@ -150,6 +150,7 @@ type gVolumeItemModel struct {
 	ServerID         types.String `tfsdk:"server_id"`
 	ServerName       types.String `tfsdk:"server_name"`
 	DeviceID         types.Int64  `tfsdk:"device_id"`
+	UsagePlanType    types.String `tfsdk:"usage_plan_type"`
 	CreatedAt        types.String `tfsdk:"created_at"`
 }
 
@@ -187,6 +188,7 @@ func (d *gVolumesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 					"server_id":          computedString("연결된 VM ID. 연결되지 않았으면 빈 문자열."),
 					"server_name":        computedString("연결된 VM 이름."),
 					"device_id":          computedInt64("연결된 장치 번호."),
+					"usage_plan_type":    computedString("요금제. API 가 알려주지 않으면 빈 문자열."),
 					"created_at":         computedString("생성 시각."),
 				}},
 			},
@@ -227,6 +229,7 @@ func (d *gVolumesDataSource) Read(ctx context.Context, req datasource.ReadReques
 			ServerID:         types.StringValue(v.ServerID),
 			ServerName:       types.StringValue(v.ServerName),
 			DeviceID:         int64OrNull(v.DeviceID),
+			UsagePlanType:    types.StringValue(v.UsagePlan),
 			CreatedAt:        types.StringValue(v.Created),
 		})
 	}

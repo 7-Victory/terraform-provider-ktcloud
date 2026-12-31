@@ -1,5 +1,13 @@
 # terraform-provider-ktcloud
 
+> ⚠️ **2027년 1월 21일부터 API 호출 허용 IP를 반드시 등록해야 합니다.**
+>
+> kt cloud 정책에 따라 Open API 접속 허용 IP 등록이 필수가 됩니다. 이 Provider의 모든 기능은 Open API를 호출하므로, 등록하지 않은 IP에서는 `terraform plan`, `apply`, `destroy`를 사용할 수 없게 됩니다.
+>
+> - Terraform을 실행하는 **모든 환경의 공인 IP**(PC, 배포 서버, CI/CD 러너 등)를 시행일 전에 등록하세요.
+> - 공인 IP가 바뀌는 환경이라면 고정 IP(NAT 등)를 거쳐 호출하도록 구성하세요.
+> - 등록 방법은 [kt cloud](https://cloud.kt.com/) 공지사항의 "OPEN API 접속 허용 IP 등록 필수화 안내"를 확인하세요.
+
 kt cloud **D플랫폼**과 **G플랫폼** Open API 용 Terraform Provider 입니다.
 G플랫폼 사용법은 [G플랫폼](#g플랫폼) 절을 참고하세요.
 [terraform-plugin-framework](https://github.com/hashicorp/terraform-plugin-framework) 기반, Protocol v6.

@@ -35,4 +35,5 @@ data "ktcloud_g_volumes" "web" {
   - `disk_offering_id`, `disk_offering_name` (String) 디스크 상품.
   - `server_id`, `server_name` (String) 연결된 VM. 연결되지 않았으면 빈 문자열.
   - `device_id` (Number) 연결된 장치 번호.
+  - `usage_plan_type` (String) 요금제. API가 알려주지 않으면 빈 문자열.
   - `created_at` (String) 생성 시각.

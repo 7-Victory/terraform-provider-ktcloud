@@ -121,7 +121,7 @@ func TestGResizeRestartsVMWhenChangeFails(t *testing.T) {
 		"startVirtualMachine":            {`{"startvirtualmachineresponse":{"jobid":"j2"}}`},
 		"queryAsyncJobResult":            {jobDone},
 	})
-	err := c.ResizeServer(context.Background(), "vm1", "so2", time.Minute)
+	err := c.ChangeServer(context.Background(), "vm1", GServerChange{ServiceOfferingID: "so2"}, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "bad offering") {
 		t.Fatalf("err = %v", err)
 	}

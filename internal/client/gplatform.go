@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -132,6 +133,9 @@ func (s *FlexString) UnmarshalJSON(data []byte) error {
 
 // IsGCloud 는 공공(G-Cloud) API 를 쓰는지 반환합니다. 일부 파라미터 규격이 다릅니다.
 func (c *GClient) IsGCloud() bool { return gZonePaths[c.cfg.Zone] == "gserver/v1" }
+
+// Zone 은 provider 에 지정된 zone 이름을 "kor-seoul-m2" 형태로 반환합니다.
+func (c *GClient) Zone() string { return c.cfg.Zone }
 
 // NewG 는 설정을 검증하고 GClient 를 생성합니다.
 func NewG(cfg GConfig) (*GClient, error) {
@@ -379,6 +383,8 @@ type GServer struct {
 	DiskOfferingID    string     `json:"diskofferingid"`
 	CPUs              FlexString `json:"cpunumber"`
 	MemoryMB          FlexString `json:"memory"`
+	HAEnabled         FlexString `json:"haenable"`
+	Tags              GTags      `json:"tags"`
 	Created           string     `json:"created"`
 	Password          string     `json:"password"`
 	Nics              []GNic     `json:"nic"`
@@ -491,9 +497,17 @@ func (c *GClient) DestroyServer(ctx context.Context, id string, timeout time.Dur
 	return c.serverJob(ctx, "destroyVirtualMachine", id, timeout)
 }
 
-// ResizeServer 는 VM 의 CPU/Memory 를 변경합니다. 정지 상태에서만 가능해, 실행 중이면
-// 정지 → 변경 → 시작 순서로 처리합니다. 변경이 실패해도 원래 실행 중이던 VM 은 다시 켭니다.
-func (c *GClient) ResizeServer(ctx context.Context, id, serviceOfferingID string, timeout time.Duration) error {
+// GServerChange 는 VM 이 정지된 상태에서만 할 수 있는 변경입니다. 빈 값은 변경하지 않습니다.
+type GServerChange struct {
+	ServiceOfferingID string
+	RootVolumeSizeGB  int64
+	Windows           bool // RootVolumeSizeGB 를 바꿀 때 필요
+	KeepStopped       bool // 변경 후 VM 을 다시 켜지 않음
+}
+
+// ChangeServer 는 사양과 루트 볼륨 크기를 변경합니다. 실행 중인 VM 은 한 번만 정지해 모두
+// 변경한 뒤 다시 시작합니다. 변경이 실패해도 원래 실행 중이던 VM 은 다시 켭니다.
+func (c *GClient) ChangeServer(ctx context.Context, id string, change GServerChange, timeout time.Duration) error {
 	vm, err := c.GetServer(ctx, id)
 	if err != nil {
 		return err
@@ -501,23 +515,71 @@ func (c *GClient) ResizeServer(ctx context.Context, id, serviceOfferingID string
 	if vm == nil {
 		return fmt.Errorf("VM %s 을(를) 찾을 수 없습니다", id)
 	}
+
+	// 할 수 없는 변경 때문에 VM 을 정지하지 않도록 루트 볼륨은 먼저 확인합니다.
+	var root *GVolume
+	if change.RootVolumeSizeGB != 0 {
+		if root, err = c.GetRootVolume(ctx, id); err != nil {
+			return err
+		}
+		switch size := root.SizeGB(); {
+		case size == change.RootVolumeSizeGB:
+			root = nil
+		case size > change.RootVolumeSizeGB:
+			return fmt.Errorf("루트 볼륨은 줄일 수 없습니다 (현재 %dGB, 요청 %dGB)", size, change.RootVolumeSizeGB)
+		}
+	}
+	if change.ServiceOfferingID == vm.ServiceOfferingID {
+		change.ServiceOfferingID = ""
+	}
+	if root == nil && change.ServiceOfferingID == "" {
+		return nil
+	}
+
 	wasStopped := vm.State == "Stopped"
 	if !wasStopped {
 		if err := c.StopServer(ctx, id, timeout); err != nil {
-			return fmt.Errorf("사양 변경 전 VM 정지 실패: %w", err)
+			return fmt.Errorf("변경 전 VM 정지 실패: %w", err)
 		}
 	}
-	changeErr := c.Call(ctx, "changeServiceForVirtualMachine",
-		map[string]string{"id": id, "serviceofferingid": serviceOfferingID}, nil)
-	if changeErr != nil {
-		changeErr = fmt.Errorf("사양 변경 실패: %w", changeErr)
-	}
-	if !wasStopped {
+	changeErr := c.changeStoppedServer(ctx, id, change, root, timeout)
+	if !wasStopped && !(change.KeepStopped && changeErr == nil) {
 		if err := c.StartServer(ctx, id, timeout); err != nil {
-			return errors.Join(changeErr, fmt.Errorf("사양 변경 후 VM 시작 실패 (VM 이 정지 상태일 수 있습니다): %w", err))
+			return errors.Join(changeErr, fmt.Errorf("변경 후 VM 시작 실패 (VM 이 정지 상태일 수 있습니다): %w", err))
 		}
 	}
 	return changeErr
+}
+
+func (c *GClient) changeStoppedServer(ctx context.Context, id string, change GServerChange, root *GVolume, timeout time.Duration) error {
+	if change.ServiceOfferingID != "" {
+		if err := c.Call(ctx, "changeServiceForVirtualMachine",
+			map[string]string{"id": id, "serviceofferingid": change.ServiceOfferingID}, nil); err != nil {
+			return fmt.Errorf("사양 변경 실패: %w", err)
+		}
+	}
+	if root != nil {
+		isLinux := "Y"
+		if change.Windows {
+			isLinux = "N"
+		}
+		var job gJob
+		if err := c.Call(ctx, "resizeVolume", map[string]string{
+			"id": root.ID, "vmid": id, "size": strconv.FormatInt(change.RootVolumeSizeGB, 10), "isLinux": isLinux,
+		}, &job); err != nil {
+			return fmt.Errorf("루트 볼륨 크기 변경 실패: %w", err)
+		}
+		if err := c.WaitForJob(ctx, string(job.JobID), timeout, nil); err != nil {
+			return fmt.Errorf("루트 볼륨 크기 변경 실패: %w", err)
+		}
+	}
+	return nil
+}
+
+// UpdateServerHA 는 VM 의 HA(고가용성) 기능을 켜거나 끕니다.
+func (c *GClient) UpdateServerHA(ctx context.Context, id string, enabled bool) error {
+	return c.Call(ctx, "updateVirtualMachine",
+		map[string]string{"id": id, "haenable": strconv.FormatBool(enabled)}, nil)
 }
 
 // UpdateServerDisplayName 은 VM 표시 이름을 변경합니다.
@@ -608,15 +670,21 @@ func (c *GClient) ListProductTypes(ctx context.Context, zoneID string) ([]GProdu
 // GAccount 는 계정 정보입니다. 실제 응답에는 사용자별 apikey 도 들어 있지만
 // state 에 남지 않도록 일부러 매핑하지 않습니다.
 type GAccount struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	AccountType FlexString `json:"accounttype"`
-	DomainID    string     `json:"domainid"`
-	Domain      string     `json:"domain"`
-	State       string     `json:"state"`
-	VMLimit     FlexString `json:"vmlimit"`
-	VMTotal     FlexString `json:"vmtotal"`
-	VMAvailable FlexString `json:"vmavailable"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	AccountType     FlexString `json:"accounttype"`
+	DomainID        string     `json:"domainid"`
+	Domain          string     `json:"domain"`
+	State           string     `json:"state"`
+	VMLimit         FlexString `json:"vmlimit"`
+	VMTotal         FlexString `json:"vmtotal"`
+	VMAvailable     FlexString `json:"vmavailable"`
+	VolumeLimit     FlexString `json:"volumelimit"`
+	VolumeTotal     FlexString `json:"volumetotal"`
+	VolumeAvailable FlexString `json:"volumeavailable"`
+	IPLimit         FlexString `json:"iplimit"`
+	IPTotal         FlexString `json:"iptotal"`
+	IPAvailable     FlexString `json:"ipavailable"`
 }
 
 // ListAccounts 는 계정 목록을 조회합니다.

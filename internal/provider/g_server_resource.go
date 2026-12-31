@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -15,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/7-Victory/terraform-provider-ktcloud/internal/client"
@@ -29,6 +31,7 @@ var (
 	_ resource.ResourceWithConfigure      = (*gServerResource)(nil)
 	_ resource.ResourceWithImportState    = (*gServerResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*gServerResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*gServerResource)(nil)
 )
 
 // NewGServerResource 는 ktcloud_g_server 리소스를 생성합니다.
@@ -57,6 +60,11 @@ type gServerModel struct {
 	Hypervisor        types.String `tfsdk:"hypervisor"`
 	Keyboard          types.String `tfsdk:"keyboard"`
 	RunSysprep        types.Bool   `tfsdk:"run_sysprep"`
+	RootVolumeSize    types.Int64  `tfsdk:"root_volume_size"`
+	OSType            types.String `tfsdk:"os_type"`
+	HAEnabled         types.Bool   `tfsdk:"ha_enabled"`
+	PowerState        types.String `tfsdk:"power_state"`
+	Tags              types.Map    `tfsdk:"tags"`
 	State             types.String `tfsdk:"state"`
 	PrivateIP         types.String `tfsdk:"private_ip"`
 	ZoneName          types.String `tfsdk:"zone_name"`
@@ -76,7 +84,8 @@ func (r *gServerResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	keep := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	// 값을 생략하면 API 가 정해주는 항목: 생략 상태로 두면 기존 값을 유지하고, 직접 바꾸면 재생성
-	keepOrReplace := []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace()}
+	// (IfConfigured 가 아니면, API 가 값을 주지 않아 state 가 비어 있을 때 다른 항목만 바꿔도 VM 이 재생성됩니다)
+	keepOrReplace := []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplaceIfConfigured()}
 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "(G플랫폼) 가상 서버(VM) 를 관리합니다. 사양은 `product_code` 하나로 지정하거나, " +
@@ -173,6 +182,26 @@ func (r *gServerResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				MarkdownDescription: "사용자 Custom Windows 이미지 사용 시 Sysprep 수행 여부. 변경 시 재생성.",
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.RequiresReplace()},
 			},
+			"root_volume_size": schema.Int64Attribute{
+				Optional: true,
+				MarkdownDescription: "루트 볼륨 크기(GB): `50`(Linux 만), `80`, `100`. `os_type` 과 함께 지정해야 합니다. " +
+					"줄일 수 없고, **변경할 때 VM 이 정지됐다가 다시 시작됩니다.** 생성할 때 지정해도 마찬가지입니다. G-G1 에서는 쓸 수 없습니다.",
+			},
+			"os_type": schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OS 계열: `linux` 또는 `windows`. `root_volume_size` 를 변경할 때 API 에 전달합니다.",
+			},
+			"ha_enabled": schema.BoolAttribute{
+				Optional:            true,
+				Computed:            true,
+				MarkdownDescription: "HA(고가용성) 기능 사용 여부. 재생성 없이 변경됩니다. G-G1 에서는 쓸 수 없습니다.",
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"power_state": schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "유지할 전원 상태: `running` 또는 `stopped`. 생략하면 전원 상태를 관리하지 않습니다.",
+			},
+			"tags":       gTagsAttribute(),
 			"state":      schema.StringAttribute{Computed: true, MarkdownDescription: "VM 상태 (`Running`, `Stopped` 등)."},
 			"private_ip": schema.StringAttribute{Computed: true, MarkdownDescription: "기본 NIC 의 사설 IP."},
 			"zone_name":  schema.StringAttribute{Computed: true, MarkdownDescription: "Zone 이름.", PlanModifiers: keep},
@@ -222,6 +251,28 @@ func (r *gServerResource) ValidateConfig(ctx context.Context, req resource.Valid
 		resp.Diagnostics.AddError("account / domain_id 누락", "account 와 domain_id 는 함께 지정해야 합니다.")
 	}
 
+	if !m.RootVolumeSize.IsNull() && !m.RootVolumeSize.IsUnknown() {
+		switch size := m.RootVolumeSize.ValueInt64(); {
+		case size != 50 && size != 80 && size != 100:
+			resp.Diagnostics.AddAttributeError(path.Root("root_volume_size"), "잘못된 root_volume_size 값",
+				fmt.Sprintf("50(Linux 만), 80, 100 중 하나여야 합니다. 입력값: %d", size))
+		case size == 50 && m.OSType.ValueString() == "windows":
+			resp.Diagnostics.AddAttributeError(path.Root("root_volume_size"), "잘못된 root_volume_size 값",
+				"50GB 는 Linux 에서만 쓸 수 있습니다. Windows 는 80 또는 100 을 지정하세요.")
+		}
+		if m.OSType.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root("os_type"), "os_type 누락",
+				"root_volume_size 를 지정하려면 os_type 이 필요합니다.")
+		}
+	}
+	if isSet(m.OSType) && m.OSType.ValueString() != "linux" && m.OSType.ValueString() != "windows" {
+		resp.Diagnostics.AddAttributeError(path.Root("os_type"), "잘못된 os_type 값", "linux 또는 windows 여야 합니다.")
+	}
+	if isSet(m.PowerState) && m.PowerState.ValueString() != "running" && m.PowerState.ValueString() != "stopped" {
+		resp.Diagnostics.AddAttributeError(path.Root("power_state"), "잘못된 power_state 값", "running 또는 stopped 여야 합니다.")
+	}
+	validateTags(m.Tags, &resp.Diagnostics)
+
 	if isSet(m.UsagePlanType) {
 		switch m.UsagePlanType.ValueString() {
 		case "hourly", "monthly", "1year", "2year", "3year":
@@ -229,6 +280,45 @@ func (r *gServerResource) ValidateConfig(ctx context.Context, req resource.Valid
 			resp.Diagnostics.AddAttributeError(path.Root("usage_plan_type"), "잘못된 usage_plan_type 값",
 				"hourly, monthly, 1year, 2year, 3year 중 하나여야 합니다.")
 		}
+	}
+}
+
+// ModifyPlan 은 zone 에 따라 달라지는 제약과 되돌릴 수 없는 변경을 apply 전에 확인합니다.
+func (r *gServerResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.client == nil || req.Plan.Raw.IsNull() {
+		return
+	}
+	var config gServerModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if r.client.IsGCloud() {
+		if !config.RootVolumeSize.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root("root_volume_size"), "G-G1 에서 쓸 수 없는 값",
+				"G-Cloud API 매뉴얼에 루트 볼륨 크기 변경 기능이 없습니다.")
+		}
+		if !config.HAEnabled.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root("ha_enabled"), "G-G1 에서 쓸 수 없는 값",
+				"G-Cloud API 매뉴얼에 HA 설정 기능이 없습니다.")
+		}
+	}
+
+	if req.State.Raw.IsNull() {
+		code := stringValue(config.ProductCode)
+		if r.client.Zone() == "kor-seoul-m2" && code != "" && !strings.HasSuffix(code, "_rootonly") {
+			resp.Diagnostics.AddAttributeError(path.Root("product_code"), "_rootonly 누락",
+				"KOR-Seoul M2 의 상품 코드는 `_rootonly` 로 끝나야 합니다. 예: "+code+"_rootonly")
+		}
+		return
+	}
+	var current types.Int64
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("root_volume_size"), &current)...)
+	if !config.RootVolumeSize.IsNull() && !config.RootVolumeSize.IsUnknown() &&
+		config.RootVolumeSize.ValueInt64() < current.ValueInt64() {
+		resp.Diagnostics.AddAttributeError(path.Root("root_volume_size"), "루트 볼륨은 줄일 수 없음",
+			fmt.Sprintf("현재 %dGB 를 %dGB 로 줄일 수 없습니다.", current.ValueInt64(), config.RootVolumeSize.ValueInt64()))
 	}
 }
 
@@ -295,7 +385,7 @@ func (r *gServerResource) Create(ctx context.Context, req resource.CreateRequest
 
 	// 대기 중 실패해도 destroy 로 정리할 수 있도록 ID 를 먼저 저장합니다.
 	if id != "" {
-		partial := plan
+		partial := withoutPostCreate(plan)
 		applyGServer(&partial, &client.GServer{ID: id})
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 	}
@@ -314,8 +404,108 @@ func (r *gServerResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 
-	applyGServer(&plan, vm)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	// 아래 설정은 생성 API 로 지정할 수 없어 VM 을 만든 뒤 적용합니다.
+	state := withoutPostCreate(plan)
+	applyGServer(&state, vm)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	plan.ServiceOfferingID = state.ServiceOfferingID
+	r.applySettings(ctx, &plan, &state, vm, &resp.State, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddWarning("VM 은 생성됨",
+			"VM 은 만들어졌지만 추가 설정에 실패했습니다. 이대로 다시 apply 하면 VM 을 삭제하고 새로 만듭니다. "+
+				"기존 VM 을 유지하려면 먼저 `terraform untaint <리소스 주소>` 를 실행하세요.")
+	}
+}
+
+// withoutPostCreate 는 생성 후에 따로 적용하는 설정을 비운 모델을 반환합니다. 도중에 실패해도
+// 적용되지 않은 값이 state 에 남지 않게 합니다.
+func withoutPostCreate(m gServerModel) gServerModel {
+	m.RootVolumeSize = types.Int64Null()
+	m.HAEnabled = types.BoolUnknown()
+	m.PowerState = types.StringNull()
+	m.Tags = types.MapNull(types.StringType)
+	return m
+}
+
+// applySettings 는 태그, HA, 사양, 루트 볼륨, 전원 상태를 plan 에 맞추고 최종 state 를 저장합니다.
+// 단계마다 state 를 저장해, 중간에 실패해도 이미 적용된 변경이 state 에 남게 합니다.
+func (r *gServerResource) applySettings(ctx context.Context, plan, state *gServerModel, vm *client.GServer, out *tfsdk.State, diags *diag.Diagnostics) {
+	id := vm.ID
+	changed := false
+	save := func() {
+		changed = true
+		diags.Append(out.Set(ctx, state)...)
+	}
+
+	if want := tagMap(ctx, plan.Tags, diags); !plan.Tags.IsNull() && !plan.Tags.Equal(state.Tags) {
+		if err := r.client.SetTags(ctx, client.GTagServer, id, vm.Tags, want, gServerActionTimeout); err != nil {
+			diags.AddError("VM 태그 변경 실패", err.Error())
+			return
+		}
+		state.Tags = plan.Tags
+		save()
+	}
+	if !plan.HAEnabled.IsUnknown() && !plan.HAEnabled.IsNull() && !plan.HAEnabled.Equal(state.HAEnabled) {
+		if err := r.client.UpdateServerHA(ctx, id, plan.HAEnabled.ValueBool()); err != nil {
+			diags.AddError("VM HA 설정 변경 실패", err.Error())
+			return
+		}
+		state.HAEnabled = plan.HAEnabled
+		save()
+	}
+
+	power := stringValue(plan.PowerState)
+	change := client.GServerChange{Windows: plan.OSType.ValueString() == "windows", KeepStopped: power == "stopped"}
+	if !plan.ServiceOfferingID.Equal(state.ServiceOfferingID) {
+		change.ServiceOfferingID = plan.ServiceOfferingID.ValueString()
+	}
+	if !plan.RootVolumeSize.Equal(state.RootVolumeSize) {
+		change.RootVolumeSizeGB = plan.RootVolumeSize.ValueInt64()
+	}
+	if change.ServiceOfferingID != "" || change.RootVolumeSizeGB != 0 {
+		if err := r.client.ChangeServer(ctx, id, change, gServerActionTimeout); err != nil {
+			diags.AddError("VM 사양 변경 실패", err.Error())
+			return
+		}
+		state.ServiceOfferingID, state.RootVolumeSize = plan.ServiceOfferingID, plan.RootVolumeSize
+		save()
+	}
+
+	refresh := func() bool {
+		latest, err := r.client.GetServer(ctx, id)
+		if err != nil {
+			diags.AddError("VM 조회 실패", err.Error())
+			return false
+		}
+		if latest == nil {
+			diags.AddError("VM 조회 실패", "변경 후 VM "+id+" 을(를) 찾을 수 없습니다.")
+			return false
+		}
+		vm = latest
+		return true
+	}
+	if changed && !refresh() {
+		return
+	}
+	var err error
+	switch {
+	case power == "running" && vm.State != "Running":
+		err = r.client.StartServer(ctx, id, gServerActionTimeout)
+	case power == "stopped" && vm.State != "Stopped":
+		err = r.client.StopServer(ctx, id, gServerActionTimeout)
+	default:
+		power = ""
+	}
+	if err != nil {
+		diags.AddError("VM 전원 상태 변경 실패", err.Error())
+		return
+	}
+	if power != "" && !refresh() {
+		return
+	}
+
+	applyGServer(plan, vm)
+	diags.Append(out.Set(ctx, plan)...)
 }
 
 func (r *gServerResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -353,6 +543,27 @@ func (r *gServerResource) Read(ctx context.Context, req resource.ReadRequest, re
 		state.UsagePlanType = knownOrNull(usagePlan)
 	}
 
+	if vm.HAEnabled != "" {
+		state.HAEnabled = types.BoolValue(vm.HAEnabled == "true")
+	}
+	if !state.Tags.IsNull() {
+		state.Tags = tagValue(vm.Tags)
+	}
+	// 시작 중/정지 중 같은 중간 상태는 무시합니다.
+	if !state.PowerState.IsNull() && (vm.State == "Running" || vm.State == "Stopped") {
+		state.PowerState = types.StringValue(strings.ToLower(vm.State))
+	}
+	if !state.RootVolumeSize.IsNull() {
+		root, err := r.client.GetRootVolume(ctx, vm.ID)
+		if err != nil {
+			resp.Diagnostics.AddError("루트 볼륨 조회 실패", err.Error())
+			return
+		}
+		if size := root.SizeGB(); size != 0 {
+			state.RootVolumeSize = types.Int64Value(size)
+		}
+	}
+
 	applyGServer(&state, vm)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -366,8 +577,15 @@ func (r *gServerResource) Update(ctx context.Context, req resource.UpdateRequest
 	}
 	id := state.ID.ValueString()
 
-	if plan.UsagePlanType.IsUnknown() {
-		plan.UsagePlanType = state.UsagePlanType
+	// API 가 값을 주지 않아 state 가 비어 있던 항목은 plan 에서 unknown 으로 옵니다. 변경이 아닙니다.
+	for _, v := range []struct{ plan, state *types.String }{
+		{&plan.UsagePlanType, &state.UsagePlanType},
+		{&plan.DisplayName, &state.DisplayName},
+		{&plan.ServiceOfferingID, &state.ServiceOfferingID},
+	} {
+		if v.plan.IsUnknown() {
+			*v.plan = *v.state
+		}
 	}
 	usagePlan := plan.UsagePlanType.ValueString()
 	usagePlanChanged := !plan.UsagePlanType.Equal(state.UsagePlanType)
@@ -394,24 +612,16 @@ func (r *gServerResource) Update(ctx context.Context, req resource.UpdateRequest
 		state.UsagePlanType = plan.UsagePlanType
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	}
-	if !plan.ServiceOfferingID.Equal(state.ServiceOfferingID) {
-		if err := r.client.ResizeServer(ctx, id, plan.ServiceOfferingID.ValueString(), gServerActionTimeout); err != nil {
-			resp.Diagnostics.AddError("VM 사양 변경 실패", err.Error())
-			return
-		}
-	}
-
 	vm, err := r.client.GetServer(ctx, id)
 	if err != nil {
 		resp.Diagnostics.AddError("VM 조회 실패", err.Error())
 		return
 	}
 	if vm == nil {
-		resp.Diagnostics.AddError("VM 조회 실패", "변경 후 VM "+id+" 을(를) 찾을 수 없습니다.")
+		resp.Diagnostics.AddError("VM 조회 실패", "VM "+id+" 을(를) 찾을 수 없습니다.")
 		return
 	}
-	applyGServer(&plan, vm)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	r.applySettings(ctx, &plan, &state, vm, &resp.State, &resp.Diagnostics)
 }
 
 func (r *gServerResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -455,6 +665,13 @@ func applyGServer(m *gServerModel, vm *client.GServer) {
 	fill(&m.ZoneName, vm.ZoneName)
 	fill(&m.Password, vm.Password)
 	fill(&m.CreatedAt, vm.Created)
+
+	if m.HAEnabled.IsNull() || m.HAEnabled.IsUnknown() {
+		m.HAEnabled = types.BoolNull()
+		if vm.HAEnabled != "" {
+			m.HAEnabled = types.BoolValue(vm.HAEnabled == "true")
+		}
+	}
 
 	m.State = knownOrNull(vm.State)
 	m.PrivateIP = knownOrNull(vm.PrivateIP())

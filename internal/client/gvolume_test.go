@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -87,5 +88,87 @@ func TestGListPaging(t *testing.T) {
 	vols, err = c.ListVolumes(context.Background(), nil)
 	if err != nil || len(vols) != gPageSize || len(*calls) != 2 {
 		t.Fatal(len(vols), len(*calls), err)
+	}
+}
+
+func TestGVolumeProductCode(t *testing.T) {
+	for _, tc := range []struct {
+		zone, kind string
+		size, iops int64
+		want       string // 비어 있으면 오류여야 함
+	}{
+		{"kor-seoul-m2", "HDD", 100, 0, "STG 100G"},
+		{"kor-seoul-m2", "HDD", 400, 0, "STG 400G"},
+		{"kor-central-a", "HDD", 500, 0, "STG 500G"},
+		{"kor-central-a", "HDD", 400, 0, ""},
+		{"kor-central-a", "HDD", 15, 0, ""},
+		{"kor-central-b", "SSD", 100, 6000, ""},
+		{"kor-seoul-m2", "SSD", 10, 0, "SSD 10G"},
+		{"kor-seoul-m2", "SSD", 600, 0, ""},
+		{"kor-seoul-m2", "SSD", 600, 6000, "SSD 600G"},
+		{"kor-seoul-m2", "SSD", 110, 6000, ""},
+		{"kor-seoul-m2", "SSD", 100, 6500, ""},
+		{"kor-seoul-m2", "SSD", 100, 21000, ""},
+		{"kor-seoul-m", "SSD", 100, 0, ""},
+		{"kor-seoul-m", "SSD", 100, 20000, "SSD 100G"},
+		{"kor-seoul-m", "HDD", 100, 6000, ""},
+	} {
+		c := &GClient{cfg: GConfig{Zone: tc.zone}}
+		got, err := c.GVolumeProductCode(tc.kind, tc.size, tc.iops)
+		if got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("%+v -> %q, %v", tc, got, err)
+		}
+	}
+}
+
+func TestGSetTags(t *testing.T) {
+	c, calls := fakeG(t, map[string][]string{
+		"deleteTags":          {`{"deletetagsresponse":{"jobid":"j"}}`},
+		"createTags":          {`{"createtagsresponse":{"jobid":"j"}}`},
+		"queryAsyncJobResult": {jobDone},
+	})
+	ctx, cur := context.Background(), map[string]string{"a": "1", "b": "2"}
+
+	// 바뀐 것이 없으면 호출하지 않아야 합니다. 빈 deleteTags 는 모든 태그를 지웁니다.
+	if err := c.SetTags(ctx, GTagVolume, "v1", cur, cur, time.Minute); err != nil || len(*calls) != 0 {
+		t.Fatal(err, *calls)
+	}
+	if err := c.SetTags(ctx, GTagVolume, "v1", cur, map[string]string{"a": "1", "b": "3"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"deleteTags", "queryAsyncJobResult", "createTags", "queryAsyncJobResult"}; !reflect.DeepEqual(*calls, want) {
+		t.Fatal(*calls)
+	}
+}
+
+func TestGTagsParsing(t *testing.T) {
+	for raw, want := range map[string]GTags{
+		`{"tags":[{"key":"env","value":"dev"}]}`: {"env": "dev"},
+		`{"tags":[]}`:                            {},
+		`{"tags":"unexpected"}`:                  {},
+	} {
+		var s GServer
+		if err := json.Unmarshal([]byte(raw), &s); err != nil || !reflect.DeepEqual(s.Tags, want) {
+			t.Errorf("%s -> %v, %v", raw, s.Tags, err)
+		}
+	}
+}
+
+func TestGRootVolumeShrinkDoesNotStopVM(t *testing.T) {
+	c, calls := fakeG(t, map[string][]string{
+		"listVirtualMachines": {vmList("Running")},
+		"listVolumes":         {strings.Replace(volList("vm1"), "DATADISK", "ROOT", 1)}, // 50GB
+	})
+	change := func(size int64) error {
+		return c.ChangeServer(context.Background(), "vm1", GServerChange{RootVolumeSizeGB: size}, time.Minute)
+	}
+	if err := change(20); err == nil {
+		t.Fatal("축소는 오류여야 합니다")
+	}
+	if err := change(50); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(*calls, ","), "stopVirtualMachine") {
+		t.Fatalf("변경할 것이 없는데 VM 을 정지했습니다: %v", *calls)
 	}
 }

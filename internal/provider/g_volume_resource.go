@@ -24,6 +24,7 @@ var (
 	_ resource.ResourceWithConfigure      = (*gVolumeResource)(nil)
 	_ resource.ResourceWithImportState    = (*gVolumeResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*gVolumeResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*gVolumeResource)(nil)
 
 	_ resource.ResourceWithConfigure      = (*gVolumeAttachmentResource)(nil)
 	_ resource.ResourceWithImportState    = (*gVolumeAttachmentResource)(nil)
@@ -55,8 +56,11 @@ type gVolumeModel struct {
 	Name           types.String `tfsdk:"name"`
 	ZoneID         types.String `tfsdk:"zone_id"`
 	Size           types.Int64  `tfsdk:"size"`
+	VolumeType     types.String `tfsdk:"volume_type"`
+	IOPS           types.Int64  `tfsdk:"iops"`
 	DiskOfferingID types.String `tfsdk:"disk_offering_id"`
 	UsagePlanType  types.String `tfsdk:"usage_plan_type"`
+	Tags           types.Map    `tfsdk:"tags"`
 	State          types.String `tfsdk:"state"`
 	ServerID       types.String `tfsdk:"server_id"`
 	CreatedAt      types.String `tfsdk:"created_at"`
@@ -75,8 +79,8 @@ func (r *gVolumeResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	keep := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "(G플랫폼) 추가 볼륨을 관리합니다. API 에 볼륨 수정 기능이 없어 " +
-			"**모든 변경은 기존 볼륨을 삭제하고 새로 만듭니다. 데이터가 사라지니 주의하세요.**",
+		MarkdownDescription: "(G플랫폼) 추가 볼륨을 관리합니다. **요금제와 태그를 제외한 모든 변경은 " +
+			"기존 볼륨을 삭제하고 새로 만듭니다. 데이터가 사라지니 주의하세요.**",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, MarkdownDescription: "볼륨 ID.", PlanModifiers: keep},
 			"name": schema.StringAttribute{
@@ -90,32 +94,56 @@ func (r *gVolumeResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"size": schema.Int64Attribute{
 				Optional: true,
 				Computed: true,
-				MarkdownDescription: "볼륨 크기(GB). 10~300, 10 단위. **G-G1 전용**이며 `disk_offering_id` 와 함께 쓸 수 없습니다. " +
-					"변경 시 재생성.",
+				MarkdownDescription: "볼륨 크기(GB). 10~300 은 10 단위이고, 그 이상은 zone 과 종류에 따라 다릅니다. " +
+					"`disk_offering_id` 와 함께 쓸 수 없습니다. 변경 시 재생성.",
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.UseStateForUnknown(), int64planmodifier.RequiresReplace(),
+					int64planmodifier.UseStateForUnknown(), int64planmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
+			"volume_type": schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "볼륨 종류: `HDD`(생략 시 기본값) 또는 `SSD`. G-G1 에서는 쓸 수 없습니다. 변경 시 재생성. " +
+					"API 로 조회할 수 없어, import 한 볼륨에 적으면 재생성 없이 기록만 합니다.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = !req.StateValue.IsNull()
+						},
+						"기존 종류를 알고 있을 때만 재생성합니다.", "기존 종류를 알고 있을 때만 재생성합니다."),
+				},
+			},
+			"iops": schema.Int64Attribute{
+				Optional: true,
+				MarkdownDescription: "SSD 의 IOPS. 6000~20000, 1000 단위. 지정하면 SSD-Provisioned 상품이 됩니다. " +
+					"KOR-Seoul M 의 SSD 에서는 필수입니다. 변경 시 재생성.",
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.RequiresReplaceIf(
+						func(ctx context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
+							// volume_type 이 비어 있으면 import 한 볼륨이라 기존 IOPS 를 알 수 없습니다.
+							var known types.String
+							resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("volume_type"), &known)...)
+							resp.RequiresReplace = !known.IsNull()
+						},
+						"기존 종류를 알고 있을 때만 재생성합니다.", "기존 종류를 알고 있을 때만 재생성합니다."),
+				},
+			},
+			"tags": gTagsAttribute(),
 			"disk_offering_id": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "디스크 상품 ID. `size` 대신 직접 지정할 때 사용합니다. 변경 시 재생성.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
 			"usage_plan_type": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "요금제: `hourly`(생략 시 API 기본값) 또는 `monthly`. 변경 시 재생성.",
-				PlanModifiers: []planmodifier.String{
-					// API 로 조회할 수 없는 값이라 import 직후에는 비어 있습니다. 그때 값을 적었다고
-					// 볼륨을 재생성하면 데이터가 사라지므로, 이미 알던 값이 바뀔 때만 재생성합니다.
-					stringplanmodifier.RequiresReplaceIf(
-						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.IsNull()
-						},
-						"기존 요금제를 알고 있을 때만 재생성합니다.", "기존 요금제를 알고 있을 때만 재생성합니다."),
-				},
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "요금제: `hourly`(생략 시 기본값) 또는 `monthly`. 재생성 없이 변경됩니다. " +
+					"단, G-G1 은 요금제 변경 API 가 없어 **재생성**합니다.",
+				PlanModifiers: keep,
 			},
 			"state": schema.StringAttribute{Computed: true, MarkdownDescription: "볼륨 상태 (`Allocated`, `Ready` 등)."},
 			"server_id": schema.StringAttribute{
@@ -135,15 +163,93 @@ func (r *gVolumeResource) ValidateConfig(ctx context.Context, req resource.Valid
 	if m.Size.IsNull() == m.DiskOfferingID.IsNull() && !m.Size.IsUnknown() && !m.DiskOfferingID.IsUnknown() {
 		resp.Diagnostics.AddError("볼륨 크기 지정 오류", "size 와 disk_offering_id 중 하나만 지정하세요.")
 	}
-	if !m.Size.IsNull() && !m.Size.IsUnknown() {
-		if _, ok := client.GCloudDiskOfferingID(m.Size.ValueInt64()); !ok {
-			resp.Diagnostics.AddAttributeError(path.Root("size"), "잘못된 size 값",
-				fmt.Sprintf("10 부터 300 까지 10 단위로만 지정할 수 있습니다. 입력값: %d", m.Size.ValueInt64()))
-		}
+	if t := stringValue(m.VolumeType); t != "" && t != "HDD" && t != "SSD" {
+		resp.Diagnostics.AddAttributeError(path.Root("volume_type"), "잘못된 volume_type 값", "HDD 또는 SSD 여야 합니다.")
 	}
+	if !m.DiskOfferingID.IsNull() && (!m.VolumeType.IsNull() || !m.IOPS.IsNull()) {
+		resp.Diagnostics.AddAttributeError(path.Root("disk_offering_id"), "함께 쓸 수 없는 값",
+			"volume_type 과 iops 는 size 와 함께 쓰는 값입니다. disk_offering_id 를 쓰면 상품에 종류가 이미 정해져 있습니다.")
+	}
+	if !m.IOPS.IsNull() && !m.VolumeType.IsUnknown() && m.VolumeType.ValueString() != "SSD" {
+		resp.Diagnostics.AddAttributeError(path.Root("iops"), "volume_type 확인 필요",
+			"iops 는 volume_type = \"SSD\" 와 함께 지정해야 합니다.")
+	}
+	validateTags(m.Tags, &resp.Diagnostics)
 	if plan := stringValue(m.UsagePlanType); plan != "" && plan != "hourly" && plan != "monthly" {
 		resp.Diagnostics.AddAttributeError(path.Root("usage_plan_type"), "잘못된 usage_plan_type 값",
 			"hourly 또는 monthly 여야 합니다.")
+	}
+}
+
+// productParams 는 size / volume_type / iops 를 생성 API 파라미터로 바꾸고, zone 에서 만들 수
+// 없는 조합이면 오류를 반환합니다. 종류를 생략하면 HDD 입니다.
+func (r *gVolumeResource) productParams(m *gVolumeModel) (map[string]string, error) {
+	if id := stringValue(m.DiskOfferingID); id != "" {
+		return map[string]string{"diskofferingid": id}, nil
+	}
+	size, volumeType, iops := m.Size.ValueInt64(), stringValue(m.VolumeType), m.IOPS.ValueInt64()
+	if r.client.IsGCloud() {
+		if volumeType != "" || iops != 0 {
+			return nil, fmt.Errorf("G-G1 에서는 volume_type 과 iops 를 쓸 수 없습니다")
+		}
+		id, ok := client.GCloudDiskOfferingID(size)
+		if !ok {
+			return nil, fmt.Errorf("G-G1 볼륨은 10~300GB(10 단위)만 가능합니다. 입력값: %d", size)
+		}
+		return map[string]string{"diskofferingid": id}, nil
+	}
+	if volumeType == "" {
+		volumeType = "HDD"
+	}
+	code, err := r.client.GVolumeProductCode(volumeType, size, iops)
+	if err != nil {
+		return nil, err
+	}
+	params := map[string]string{"productcode": code}
+	if iops != 0 {
+		params["iops"] = strconv.FormatInt(iops, 10)
+	}
+	return params, nil
+}
+
+// ModifyPlan 은 zone 에 따라 달라지는 제약을 apply 전에 확인합니다.
+func (r *gVolumeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.client == nil || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan gVolumeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if req.State.Raw.IsNull() {
+		var config gVolumeModel
+		resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+		if resp.Diagnostics.HasError() || config.Size.IsNull() || config.Size.IsUnknown() ||
+			config.VolumeType.IsUnknown() || config.IOPS.IsUnknown() {
+			return
+		}
+		if _, err := r.productParams(&config); err != nil {
+			resp.Diagnostics.AddError("이 zone 에서 만들 수 없는 볼륨", err.Error())
+		}
+		return
+	}
+
+	var state gVolumeModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// G-Cloud 에는 요금제 변경 API 가 없습니다. import 직후처럼 기존 요금제를 모를 때는
+	// 데이터가 사라지지 않도록 재생성하지 않고 기록만 합니다.
+	if r.client.IsGCloud() && !state.UsagePlanType.IsNull() && !plan.UsagePlanType.IsUnknown() &&
+		!plan.UsagePlanType.Equal(state.UsagePlanType) {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("usage_plan_type"))
+	}
+	if state.VolumeType.IsNull() && stringValue(plan.VolumeType) != "" {
+		resp.Diagnostics.AddAttributeWarning(path.Root("volume_type"), "볼륨 종류를 확인할 수 없음",
+			"기존 볼륨의 종류를 API 로 확인할 수 없어, volume_type 과 iops 를 state 에 기록만 합니다. 실제 볼륨은 바뀌지 않습니다.")
 	}
 }
 
@@ -153,28 +259,27 @@ func (r *gVolumeResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	tags := tagMap(ctx, plan.Tags, &resp.Diagnostics)
 
-	offeringID := stringValue(plan.DiskOfferingID)
-	if offeringID == "" {
-		if !r.client.IsGCloud() {
-			resp.Diagnostics.AddAttributeError(path.Root("size"), "size 를 쓸 수 없는 zone",
-				"size 는 G-G1 에서만 쓸 수 있습니다. 이 zone 에서는 disk_offering_id 를 지정하세요.")
-			return
-		}
-		var ok bool
-		if offeringID, ok = client.GCloudDiskOfferingID(plan.Size.ValueInt64()); !ok {
-			resp.Diagnostics.AddAttributeError(path.Root("size"), "잘못된 size 값",
-				"10 부터 300 까지 10 단위로만 지정할 수 있습니다.")
-			return
+	params, err := r.productParams(&plan)
+	if err != nil {
+		resp.Diagnostics.AddError("이 zone 에서 만들 수 없는 볼륨", err.Error())
+		return
+	}
+	if plan.VolumeType.IsUnknown() {
+		plan.VolumeType = types.StringNull()
+		if params["productcode"] != "" {
+			plan.VolumeType = types.StringValue("HDD")
 		}
 	}
+	if stringValue(plan.UsagePlanType) == "" {
+		plan.UsagePlanType = types.StringValue("hourly")
+	}
+	params["name"] = plan.Name.ValueString()
+	params["zoneid"] = plan.ZoneID.ValueString()
+	params["usageplantype"] = plan.UsagePlanType.ValueString()
 
-	id, jobID, err := r.client.CreateVolume(ctx, map[string]string{
-		"name":           plan.Name.ValueString(),
-		"zoneid":         plan.ZoneID.ValueString(),
-		"diskofferingid": offeringID,
-		"usageplantype":  stringValue(plan.UsagePlanType),
-	})
+	id, jobID, err := r.client.CreateVolume(ctx, params)
 	if err != nil {
 		resp.Diagnostics.AddError("볼륨 생성 요청 실패",
 			err.Error()+"\n\n응답을 받지 못한 경우라면 볼륨이 실제로는 생성됐을 수 있으니, 다시 apply 하기 전에 콘솔을 확인하세요.")
@@ -184,7 +289,8 @@ func (r *gVolumeResource) Create(ctx context.Context, req resource.CreateRequest
 	// 대기 중 실패해도 destroy 로 정리할 수 있도록 ID 를 먼저 저장합니다.
 	if id != "" {
 		partial := plan
-		applyGVolume(&partial, &client.GVolume{ID: id, DiskOfferingID: offeringID})
+		partial.Tags = types.MapNull(types.StringType)
+		applyGVolume(&partial, &client.GVolume{ID: id, DiskOfferingID: params["diskofferingid"]})
 		resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 	}
 
@@ -203,12 +309,22 @@ func (r *gVolumeResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 
 	applyGVolume(&plan, vol)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	created := plan
+	created.Tags = types.MapNull(types.StringType)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
 	if got := vol.SizeGB(); got != 0 && plan.Size.ValueInt64() != got {
 		resp.Diagnostics.AddError("볼륨 크기 불일치",
-			fmt.Sprintf("%dGB 를 요청했지만 %dGB 볼륨이 생성됐습니다. 매뉴얼의 디스크 상품 ID 가 바뀌었을 수 있으니 "+
+			fmt.Sprintf("%dGB 를 요청했지만 %dGB 볼륨이 생성됐습니다. 가이드의 디스크 상품 정보가 바뀌었을 수 있으니 "+
 				"disk_offering_id 를 직접 지정하세요.", plan.Size.ValueInt64(), got))
+		return
 	}
+	if len(tags) > 0 {
+		if err := r.client.SetTags(ctx, client.GTagVolume, vol.ID, nil, tags, gVolumeJobTimeout); err != nil {
+			resp.Diagnostics.AddError("볼륨 태그 설정 실패", err.Error())
+			return
+		}
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 func (r *gVolumeResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -227,19 +343,57 @@ func (r *gVolumeResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 	applyGVolume(&state, vol)
+	if !state.Tags.IsNull() {
+		state.Tags = tagValue(vol.Tags)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update 는 API 호출 없이 state 만 갱신합니다. 실제 변경은 모두 재생성이고, 여기로 오는 것은
-// import 후 usage_plan_type 을 적었거나 지운 경우뿐입니다.
+// Update 는 요금제와 태그를 변경합니다. 나머지 변경은 재생성이거나, import 한 볼륨에 처음
+// 적은 값이라 state 에 기록만 합니다.
 func (r *gVolumeResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state gVolumeModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	want := tagMap(ctx, plan.Tags, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	state.UsagePlanType = plan.UsagePlanType
+	id := state.ID.ValueString()
+
+	if !plan.VolumeType.IsUnknown() {
+		state.VolumeType = plan.VolumeType
+	}
+	state.IOPS = plan.IOPS
+
+	if !plan.UsagePlanType.IsUnknown() && !plan.UsagePlanType.Equal(state.UsagePlanType) {
+		if !r.client.IsGCloud() {
+			if err := r.client.UpdateVolumeUsagePlan(ctx, id, plan.UsagePlanType.ValueString()); err != nil {
+				resp.Diagnostics.AddError("볼륨 요금제 변경 실패", err.Error())
+				return
+			}
+		}
+		state.UsagePlanType = plan.UsagePlanType
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	}
+
+	vol, err := r.client.GetVolume(ctx, id)
+	if err != nil {
+		resp.Diagnostics.AddError("볼륨 조회 실패", err.Error())
+		return
+	}
+	if vol == nil {
+		resp.Diagnostics.AddError("볼륨 조회 실패", "볼륨 "+id+" 을(를) 찾을 수 없습니다.")
+		return
+	}
+	if !plan.Tags.Equal(state.Tags) && !plan.Tags.IsNull() {
+		if err := r.client.SetTags(ctx, client.GTagVolume, id, vol.Tags, want, gVolumeJobTimeout); err != nil {
+			resp.Diagnostics.AddError("볼륨 태그 변경 실패", err.Error())
+			return
+		}
+	}
+	state.Tags = plan.Tags
+	applyGVolume(&state, vol)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -270,6 +424,8 @@ func applyGVolume(m *gVolumeModel, v *client.GVolume) {
 	fill(&m.Name, v.Name)
 	fill(&m.ZoneID, v.ZoneID)
 	fill(&m.DiskOfferingID, v.DiskOfferingID)
+	fill(&m.UsagePlanType, v.UsagePlan)
+	fill(&m.VolumeType, "")
 	fill(&m.CreatedAt, v.Created)
 	if m.Size.IsNull() || m.Size.IsUnknown() {
 		m.Size = types.Int64Null()
@@ -329,7 +485,7 @@ func (r *gVolumeAttachmentResource) Schema(_ context.Context, _ resource.SchemaR
 				MarkdownDescription: "장치 번호. Linux 기준 1=`/dev/xvdb`, 2=`/dev/xvdc`, 4=`/dev/xvde` … 9=`/dev/xvdj` (3 은 사용 불가). " +
 					"생략하면 자동 할당됩니다. 변경 시 분리 후 다시 연결합니다.",
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.UseStateForUnknown(), int64planmodifier.RequiresReplace(),
+					int64planmodifier.UseStateForUnknown(), int64planmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
 		},

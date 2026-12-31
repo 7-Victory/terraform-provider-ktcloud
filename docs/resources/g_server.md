@@ -35,6 +35,21 @@ resource "ktcloud_g_server" "web" {
 }
 ```
 
+루트 볼륨, 전원 상태, 태그까지 지정 (G-G1은 `power_state`와 `tags`만 가능):
+
+```terraform
+resource "ktcloud_g_server" "web" {
+  zone_id             = var.zone_id
+  service_offering_id = var.service_offering_id
+  template_id         = var.template_id
+  os_type             = "linux"
+  root_volume_size    = 50
+  ha_enabled          = true
+  power_state         = "running"
+  tags                = { env = "dev" }
+}
+```
+
 ## Schema
 
 ### Required
@@ -60,6 +75,11 @@ resource "ktcloud_g_server" "web" {
 - `hypervisor` (String) VM을 배포할 하이퍼바이저. 변경 시 **재생성**.
 - `keyboard` (String) 키보드 유형(`us`, `jp` 등). 변경 시 **재생성**.
 - `run_sysprep` (Boolean) 사용자 Custom Windows 이미지 사용 시 Sysprep 수행 여부. 변경 시 **재생성**.
+- `root_volume_size` (Number) 루트 볼륨 크기(GB). `50`(Linux만), `80`, `100`. `os_type`과 함께 지정합니다. 줄일 수 없고, **변경할 때 VM이 정지됐다가 다시 시작됩니다.** VM을 만든 뒤 적용하는 방식이라 생성할 때 지정해도 한 번 정지합니다. G-G1에서는 쓸 수 없습니다.
+- `os_type` (String) `linux` 또는 `windows`. `root_volume_size`를 지정할 때 필요합니다.
+- `ha_enabled` (Boolean) HA(고가용성) 기능 사용 여부. 재생성 없이 변경됩니다. G-G1에서는 쓸 수 없습니다.
+- `power_state` (String) 유지할 전원 상태. `running` 또는 `stopped`. 생략하면 전원 상태를 관리하지 않습니다.
+- `tags` (Map of String) 태그. 지정하면 이 목록에 없는 기존 태그는 삭제됩니다. 생략하면 태그를 관리하지 않습니다.
 
 ### Read-Only
 
@@ -75,6 +95,8 @@ resource "ktcloud_g_server" "web" {
 - G플랫폼 API는 정지된 VM만 삭제할 수 있어, `terraform destroy`는 VM을 **정지한 뒤 삭제**합니다.
 - `_rootonly`가 아닌 상품 코드는 데이터 볼륨을 함께 만듭니다. Provider는 이 볼륨을 관리하지 않으므로, 삭제 후 볼륨이 남아 과금되지 않는지 콘솔에서 확인하세요.
 - G-Cloud 매뉴얼에 따르면 월 단위나 1년 약정으로 만든 VM은 **생성 당일 삭제할 수 없습니다.** 시험용 VM은 `hourly`로 만드세요.
+- `service_offering_id`와 `root_volume_size`를 함께 바꾸면 VM을 한 번만 정지합니다.
+- `root_volume_size`, `ha_enabled`, `power_state`, `tags`는 VM을 만든 뒤 적용합니다. 이 단계에서 실패하면 리소스가 tainted 상태가 되어 다음 apply 때 VM이 재생성됩니다. 기존 VM을 유지하려면 `terraform untaint`를 먼저 실행하세요.
 - 신규 계정은 가입 5분 후부터 VM을 만들 수 있습니다.
 
 ## Import

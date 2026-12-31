@@ -230,15 +230,21 @@ func NewGAccountsDataSource() datasource.DataSource { return &gAccountsDataSourc
 type gAccountsDataSource struct{ gDataSource }
 
 type gAccountModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	AccountType types.String `tfsdk:"account_type"`
-	DomainID    types.String `tfsdk:"domain_id"`
-	Domain      types.String `tfsdk:"domain"`
-	State       types.String `tfsdk:"state"`
-	VMLimit     types.String `tfsdk:"vm_limit"`
-	VMTotal     types.String `tfsdk:"vm_total"`
-	VMAvailable types.String `tfsdk:"vm_available"`
+	ID              types.String `tfsdk:"id"`
+	Name            types.String `tfsdk:"name"`
+	AccountType     types.String `tfsdk:"account_type"`
+	DomainID        types.String `tfsdk:"domain_id"`
+	Domain          types.String `tfsdk:"domain"`
+	State           types.String `tfsdk:"state"`
+	VMLimit         types.String `tfsdk:"vm_limit"`
+	VMTotal         types.String `tfsdk:"vm_total"`
+	VMAvailable     types.String `tfsdk:"vm_available"`
+	VolumeLimit     types.String `tfsdk:"volume_limit"`
+	VolumeTotal     types.String `tfsdk:"volume_total"`
+	VolumeAvailable types.String `tfsdk:"volume_available"`
+	IPLimit         types.String `tfsdk:"ip_limit"`
+	IPTotal         types.String `tfsdk:"ip_total"`
+	IPAvailable     types.String `tfsdk:"ip_available"`
 }
 
 type gAccountsModel struct {
@@ -252,7 +258,7 @@ func (d *gAccountsDataSource) Metadata(_ context.Context, req datasource.Metadat
 
 func (d *gAccountsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "(G플랫폼) 계정 정보와 VM 한도를 조회합니다. API 응답의 사용자 API Key 는 state 에 저장하지 않습니다.",
+		MarkdownDescription: "(G플랫폼) 계정 정보와 VM / 볼륨 / 공인 IP 한도를 조회합니다. API 응답의 사용자 API Key 는 state 에 저장하지 않습니다.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
 				Optional:            true,
@@ -262,15 +268,21 @@ func (d *gAccountsDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 				Computed:            true,
 				MarkdownDescription: "조회된 계정 목록.",
 				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
-					"id":           computedString("계정 ID."),
-					"name":         computedString("계정 이름. `ktcloud_g_server.account` 에 사용합니다."),
-					"account_type": computedString("계정 유형 (`0`: 사용자, `1`: 관리자, `2`: 도메인 관리자)."),
-					"domain_id":    computedString("Domain ID. `ktcloud_g_server.domain_id` 에 사용합니다."),
-					"domain":       computedString("Domain 이름."),
-					"state":        computedString("계정 상태."),
-					"vm_limit":     computedString("최대 VM 수. 숫자 또는 `Unlimited`."),
-					"vm_total":     computedString("현재 VM 수."),
-					"vm_available": computedString("추가로 만들 수 있는 VM 수. 숫자 또는 `Unlimited`."),
+					"id":               computedString("계정 ID."),
+					"name":             computedString("계정 이름. `ktcloud_g_server.account` 에 사용합니다."),
+					"account_type":     computedString("계정 유형 (`0`: 사용자, `1`: 관리자, `2`: 도메인 관리자)."),
+					"domain_id":        computedString("Domain ID. `ktcloud_g_server.domain_id` 에 사용합니다."),
+					"domain":           computedString("Domain 이름."),
+					"state":            computedString("계정 상태."),
+					"vm_limit":         computedString("최대 VM 수. 숫자 또는 `Unlimited`."),
+					"vm_total":         computedString("현재 VM 수."),
+					"vm_available":     computedString("추가로 만들 수 있는 VM 수. 숫자 또는 `Unlimited`."),
+					"volume_limit":     computedString("최대 볼륨 수. 숫자 또는 `Unlimited`."),
+					"volume_total":     computedString("현재 볼륨 수."),
+					"volume_available": computedString("추가로 만들 수 있는 볼륨 수. 숫자 또는 `Unlimited`."),
+					"ip_limit":         computedString("최대 공인 IP 수. 숫자 또는 `Unlimited`."),
+					"ip_total":         computedString("현재 공인 IP 수."),
+					"ip_available":     computedString("추가로 만들 수 있는 공인 IP 수. 숫자 또는 `Unlimited`."),
 				}},
 			},
 		},
@@ -291,15 +303,21 @@ func (d *gAccountsDataSource) Read(ctx context.Context, req datasource.ReadReque
 	m.Accounts = []gAccountModel{}
 	for _, a := range accounts {
 		m.Accounts = append(m.Accounts, gAccountModel{
-			ID:          types.StringValue(a.ID),
-			Name:        types.StringValue(a.Name),
-			AccountType: types.StringValue(string(a.AccountType)),
-			DomainID:    types.StringValue(a.DomainID),
-			Domain:      types.StringValue(a.Domain),
-			State:       types.StringValue(a.State),
-			VMLimit:     types.StringValue(string(a.VMLimit)),
-			VMTotal:     types.StringValue(string(a.VMTotal)),
-			VMAvailable: types.StringValue(string(a.VMAvailable)),
+			ID:              types.StringValue(a.ID),
+			Name:            types.StringValue(a.Name),
+			AccountType:     types.StringValue(string(a.AccountType)),
+			DomainID:        types.StringValue(a.DomainID),
+			Domain:          types.StringValue(a.Domain),
+			State:           types.StringValue(a.State),
+			VMLimit:         types.StringValue(string(a.VMLimit)),
+			VMTotal:         types.StringValue(string(a.VMTotal)),
+			VMAvailable:     types.StringValue(string(a.VMAvailable)),
+			VolumeLimit:     types.StringValue(string(a.VolumeLimit)),
+			VolumeTotal:     types.StringValue(string(a.VolumeTotal)),
+			VolumeAvailable: types.StringValue(string(a.VolumeAvailable)),
+			IPLimit:         types.StringValue(string(a.IPLimit)),
+			IPTotal:         types.StringValue(string(a.IPTotal)),
+			IPAvailable:     types.StringValue(string(a.IPAvailable)),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
