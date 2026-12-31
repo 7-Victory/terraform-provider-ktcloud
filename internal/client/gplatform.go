@@ -480,7 +480,8 @@ func (c *GClient) StopServer(ctx context.Context, id string, timeout time.Durati
 }
 
 // DestroyServer 는 VM 을 삭제합니다. API 가 정지된 VM 만 삭제할 수 있어 먼저 정지합니다.
-func (c *GClient) DestroyServer(ctx context.Context, id string, timeout time.Duration) error {
+// expunge 가 true 면 완전삭제합니다. 복구할 수 없는 대신 hostname 을 바로 다시 쓸 수 있습니다.
+func (c *GClient) DestroyServer(ctx context.Context, id string, expunge bool, timeout time.Duration) error {
 	vm, err := c.GetServer(ctx, id)
 	if err != nil {
 		return err
@@ -494,7 +495,26 @@ func (c *GClient) DestroyServer(ctx context.Context, id string, timeout time.Dur
 			return fmt.Errorf("삭제 전 VM 정지 실패: %w", err)
 		}
 	}
-	return c.serverJob(ctx, "destroyVirtualMachine", id, timeout)
+	if !expunge {
+		return c.serverJob(ctx, "destroyVirtualMachine", id, timeout)
+	}
+
+	// expunge 는 kt cloud 가이드에 없는 CloudStack 파라미터입니다.
+	var job gJob
+	if err := c.Call(ctx, "destroyVirtualMachine", map[string]string{"id": id, "expunge": "true"}, &job); err != nil {
+		return fmt.Errorf("완전삭제 요청 실패: %w", err)
+	}
+	if job.JobID != "" {
+		return c.WaitForJob(ctx, string(job.JobID), timeout, nil)
+	}
+	// 비동기 작업 없이 바로 처리된 경우에는 VM 이 없어졌는지로 확인합니다.
+	if vm, err = c.GetServer(ctx, id); err != nil {
+		return fmt.Errorf("완전삭제 결과 확인 실패: %w", err)
+	}
+	if vm != nil {
+		return fmt.Errorf("완전삭제를 요청했지만 VM %s 이(가) 남아 있습니다 (상태: %s)", id, vm.State)
+	}
+	return nil
 }
 
 // GServerChange 는 VM 이 정지된 상태에서만 할 수 있는 변경입니다. 빈 값은 변경하지 않습니다.

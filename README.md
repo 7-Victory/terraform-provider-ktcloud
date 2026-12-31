@@ -245,14 +245,71 @@ provider "ktcloud" {
 - provider의 `zone`은 API 주소를 고르는 값입니다. VM이 실제로 만들어질 위치는 `ktcloud_g_server.zone_id`로 지정합니다.
 - D플랫폼 리소스와 G플랫폼(`ktcloud_g_*`) 리소스는 서로 다른 provider 설정이 필요합니다. 함께 쓰려면 `alias`로 provider를 두 개 선언하세요.
 - G플랫폼 API는 **초당 1건**으로 제한되어 Provider가 호출 간격을 자동으로 조절합니다. G플랫폼 provider를 `alias`로 여러 개 쓰거나 여러 Terraform을 동시에 실행하면 간격이 서로 조절되지 않습니다.
-- 실제 계정으로는 **조회만 검증**했습니다 (`kor-seoul-m`, `kor-seoul-m2`, `g-g1`). VM과 볼륨의 생성/변경/삭제/연결은 공식 API 규격과 모의 서버로만 검증했습니다.
+- 실제 계정으로 `kor-central-a`와 `kor-seoul-m2`에서 VM 생성, 이름·태그·사양 변경, 삭제와 볼륨 생성, 연결, 분리, 삭제를 확인했습니다(2026-12-31). VM 완전삭제(`expunge_on_destroy`)는 `kor-seoul-m2`에서 확인했습니다. `kor-seoul-m`과 `g-g1`은 **조회만** 확인했고, 나머지 zone은 확인하지 않았습니다.
+- 루트 볼륨 크기 변경, `ha_enabled` 변경, IOPS 지정 SSD, 요금제 변경은 공식 API 규격과 모의 서버로만 검증했습니다.
+
+### ID와 상품 코드 조회
+
+VM 생성에 필요한 값은 데이터소스로 조회합니다. 조회만 하므로 요금이 발생하지 않습니다.
+
+| 필요한 값 | 조회 방법 | 결과에서 볼 항목 |
+|---|---|---|
+| `zone_id` | `ktcloud_g_zones` | `id` |
+| `product_code` (상품 코드) | `ktcloud_g_product_types` | `product_code` |
+| `service_offering_id` (CPU/Memory) | `ktcloud_g_product_types` | `service_offering_id` (설명: `service_offering_desc`) |
+| `template_id` (OS) | `ktcloud_g_product_types` | `template_id` (설명: `template_desc`) |
+| `disk_offering_id` (루트 디스크) | `ktcloud_g_product_types` | `disk_offering_id` (설명: `disk_offering_desc`) |
 
 ```hcl
-data "ktcloud_g_product_types" "small" {
-  zone_id               = var.zone_id   # ktcloud_g_zones 로 조회
-  product_code_contains = "2x4"
+provider "ktcloud" {
+  zone = "kor-central-a"
 }
 
+data "ktcloud_g_zones" "this" {
+  name_contains = "Central A" # 대소문자 무시 부분 일치. 생략하면 전체
+}
+
+data "ktcloud_g_product_types" "rocky" {
+  zone_id                = data.ktcloud_g_zones.this.zones[0].id
+  template_desc_contains = "Rocky 8.10"
+  product_code_contains  = "_1x1" # 1vCore 1GB
+}
+
+output "zone_id" {
+  value = data.ktcloud_g_zones.this.zones[0].id
+}
+
+output "products" {
+  value = data.ktcloud_g_product_types.rocky.product_types
+}
+```
+
+`terraform apply`를 실행하면 결과가 이런 형태로 출력됩니다.
+
+```
+products = [
+  {
+    product_code          = "std_rocky8.10-261105_1x1"
+    service_offering_desc = "XS71 1vCore 1GB"
+    service_offering_id   = "385df834-6cf7-485b-bca8-de4d4f59b0b0"
+    template_desc         = "Rocky 8.10 64bit"
+    template_id           = "ae471a7c-5bca-4982-a64c-66f0bbb03fc0"
+    disk_offering_desc    = "20GB"
+    disk_offering_id      = ""
+    ...
+  },
+]
+```
+
+- ID는 **Zone마다 다를 수 있습니다.** 같은 OS와 사양이라도 VM을 만들 Zone으로 조회하세요.
+- `disk_offering_id`가 빈 값이면 기본 루트 디스크(20GB) 상품입니다. 이때는 `disk_offering_id`를 생략하세요. 같은 OS와 사양이 루트 디스크 크기별로 여러 건 나올 수 있는데, 이때 `product_code`는 서로 같으므로 크기를 고르려면 ID로 지정하세요.
+- KOR-Seoul M2의 상품 코드는 조회 결과 뒤에 `_rootonly`를 직접 붙여야 합니다.
+- 나중에 사양을 바꿀 VM은 `product_code` 대신 `service_offering_id` + `template_id`로 만드세요. `product_code`를 바꾸면 VM이 **재생성**됩니다.
+- 조회한 값은 변수 등에 **고정해서** 쓰세요. 데이터소스를 VM에 바로 연결하면 kt cloud의 상품 목록이 바뀔 때 `template_id`가 달라져 VM 재생성이 계획될 수 있습니다.
+
+### VM 생성
+
+```hcl
 resource "ktcloud_g_server" "web" {
   zone_id      = var.zone_id
   product_code = "${var.product_code}_rootonly"   # Seoul M2 는 조회한 코드 뒤에 "_rootonly" 를 붙임

@@ -103,13 +103,66 @@ func TestGDestroyStopsRunningVMFirst(t *testing.T) {
 		"destroyVirtualMachine": {`{"destroyvirtualmachineresponse":{"jobid":2}}`},
 		"queryAsyncJobResult":   {jobPending, jobDone},
 	})
-	if err := c.DestroyServer(context.Background(), "vm1", time.Minute); err != nil {
+	if err := c.DestroyServer(context.Background(), "vm1", false, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"listVirtualMachines", "stopVirtualMachine", "queryAsyncJobResult",
 		"queryAsyncJobResult", "destroyVirtualMachine", "queryAsyncJobResult"}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("got %v", *calls)
+	}
+}
+
+func TestGDestroyExpunge(t *testing.T) {
+	gone := `{"listvirtualmachinesresponse":{}}`
+	for name, tc := range map[string]struct {
+		expunge bool
+		reply   string
+		after   string // 삭제 후 VM 조회 응답
+		wantErr string
+	}{
+		"일반 삭제":     {false, `{"destroyvirtualmachineresponse":{"jobid":"j"}}`, gone, ""},
+		"완전삭제":      {true, `{"destroyvirtualmachineresponse":{"jobid":"j"}}`, gone, ""},
+		"동기 응답":     {true, `{"destroyvirtualmachineresponse":{"success":"true"}}`, gone, ""},
+		"VM 이 남음":   {true, `{"destroyvirtualmachineresponse":{"success":"true"}}`, vmList("Stopped"), "남아 있습니다"},
+		"API 가 거부함": {true, `{"destroyvirtualmachineresponse":{"errorcode":"531","errortext":"not allowed"}}`, gone, "not allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := map[string]string{"queryAsyncJobResult": jobDone, "listVirtualMachines": vmList("Stopped")}
+				switch q := r.URL.Query(); {
+				case q.Get("command") == "destroyVirtualMachine":
+					sent = append(sent, q.Get("expunge"))
+					if strings.Contains(tc.reply, "errorcode") {
+						w.WriteHeader(http.StatusInternalServerError)
+					}
+					_, _ = w.Write([]byte(tc.reply))
+				case len(sent) > 0 && q.Get("command") == "listVirtualMachines":
+					_, _ = w.Write([]byte(tc.after))
+				default:
+					_, _ = w.Write([]byte(body[q.Get("command")]))
+				}
+			}))
+			defer srv.Close()
+			c, err := NewG(GConfig{APIBase: srv.URL, Zone: "kor-seoul-m2", APIKey: "k", SecretKey: "s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.requestInterval, c.pollInterval, c.nextCall = 0, time.Millisecond, time.Time{}
+
+			err = c.DestroyServer(context.Background(), "vm1", tc.expunge, time.Minute)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("err = %v", err)
+			}
+			want := []string{""}
+			if tc.expunge {
+				want[0] = "true"
+			}
+			if !reflect.DeepEqual(sent, want) {
+				t.Errorf("expunge = %q", sent)
+			}
+		})
 	}
 }
 

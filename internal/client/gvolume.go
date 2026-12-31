@@ -247,6 +247,7 @@ func (c *GClient) UpdateVolumeUsagePlan(ctx context.Context, id, plan string) er
 }
 
 // AttachVolume 은 볼륨 연결을 요청하고 Job ID 를 반환합니다. deviceID 가 비어 있으면 자동 할당됩니다.
+// 완료 후에는 WaitForAttach 로 결과를 확인하세요.
 func (c *GClient) AttachVolume(ctx context.Context, volumeID, serverID, deviceID string) (jobID string, err error) {
 	var job gJob
 	err = c.Call(ctx, "attachVolume",
@@ -254,17 +255,59 @@ func (c *GClient) AttachVolume(ctx context.Context, volumeID, serverID, deviceID
 	return string(job.JobID), err
 }
 
+// WaitForAttach 는 볼륨 연결 작업이 끝나고 조회 결과에 반영되기를 기다립니다.
+func (c *GClient) WaitForAttach(ctx context.Context, jobID, volumeID, serverID string, timeout time.Duration) (*GVolume, error) {
+	vol, err := c.WaitForVolumeJob(ctx, jobID, timeout)
+	if err != nil {
+		return nil, err
+	}
+	// 연결은 이미 성공했으므로, 조회에 반영되지 않거나 조회가 실패해도 오류로 처리하지 않습니다.
+	if latest, attached, err := c.WaitVolumeAttached(ctx, volumeID, serverID, gAttachSettleTries); err == nil && attached {
+		return latest, nil
+	}
+	return vol, nil
+}
+
+// gAttachSettleTries 는 연결/분리 작업이 끝난 뒤 조회 결과에 반영되기를 기다리는 횟수입니다.
+const gAttachSettleTries = 12
+
+// WaitVolumeAttached 는 볼륨이 serverID 에 연결된 것으로 조회될 때까지 최대 tries 번 확인하고,
+// 마지막으로 확인한 볼륨과 연결 여부를 반환합니다. 연결 작업이 끝난 직후에는 조회 API 가 잠시
+// 이전 상태(연결 안 됨)를 돌려주는 경우가 있습니다. 없는 볼륨이거나 다른 VM 에 연결돼 있으면
+// 기다리지 않습니다.
+func (c *GClient) WaitVolumeAttached(ctx context.Context, volumeID, serverID string, tries int) (*GVolume, bool, error) {
+	for i := 1; ; i++ {
+		v, err := c.GetVolume(ctx, volumeID)
+		if err != nil {
+			return nil, false, err
+		}
+		if v == nil || v.ServerID != "" || i >= tries {
+			return v, v != nil && v.ServerID == serverID, nil
+		}
+		if err := sleepContext(ctx, c.pollInterval); err != nil {
+			return nil, false, err
+		}
+	}
+}
+
 // DetachVolume 은 볼륨을 serverID 의 VM 에서 분리합니다. 이미 분리됐거나 다른 VM 에
 // 연결된 볼륨이면 아무것도 하지 않습니다.
 func (c *GClient) DetachVolume(ctx context.Context, volumeID, serverID string, timeout time.Duration) error {
-	v, err := c.GetVolume(ctx, volumeID)
-	if err != nil {
+	_, attached, err := c.WaitVolumeAttached(ctx, volumeID, serverID, 2)
+	if err != nil || !attached {
 		return err
 	}
-	if v == nil || v.ServerID != serverID {
-		return nil
+	if err := c.serverJob(ctx, "detachVolume", volumeID, timeout); err != nil {
+		return err
 	}
-	return c.serverJob(ctx, "detachVolume", volumeID, timeout)
+	// 분리는 이미 끝났으므로, 조회에 반영되지 않거나 조회가 실패해도 오류로 처리하지 않습니다.
+	for i := 0; i < gAttachSettleTries; i++ {
+		v, err := c.GetVolume(ctx, volumeID)
+		if err != nil || v == nil || v.ServerID != serverID || sleepContext(ctx, c.pollInterval) != nil {
+			break
+		}
+	}
+	return nil
 }
 
 // DeleteVolume 은 볼륨을 삭제합니다. 다른 명령과 달리 동기식입니다.

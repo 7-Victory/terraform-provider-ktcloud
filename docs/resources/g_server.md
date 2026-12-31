@@ -60,10 +60,10 @@ resource "ktcloud_g_server" "web" {
 
 `product_code`를 지정하거나, `service_offering_id`와 `template_id`를 모두 지정해야 합니다. 두 방식은 함께 쓸 수 없습니다. 예외로 사용자 이미지를 쓸 때는 `product_code = "std_usertemplate_1x1"`처럼 적고 `template_id`에 이미지 ID를 함께 지정합니다.
 
-- `product_code` (String) 상품 코드(`상품종류_OS약어_사양`). **KOR-Seoul M2는 `ktcloud_g_product_types`로 조회한 코드 뒤에 `_rootonly`를 직접 붙여야 합니다.** 조회 결과에는 붙어 있지 않습니다. 변경 시 **재생성**.
-- `service_offering_id` (String) CPU/Memory 사양 ID. 변경 시 재생성하지 않지만 **VM이 정지됐다가 다시 시작됩니다.** 이미 정지된 VM은 정지 상태로 둡니다.
-- `template_id` (String) OS 템플릿 ID. 변경 시 **재생성**.
-- `disk_offering_id` (String) 디스크 상품 ID. 생략하면 기본 20GB. 변경 시 **재생성**.
+- `product_code` (String) 상품 코드(`상품종류_OS약어_사양`). **KOR-Seoul M2는 [`ktcloud_g_product_types`](../data-sources/g_product_types.md)로 조회한 코드 뒤에 `_rootonly`를 직접 붙여야 합니다.** 조회 결과에는 붙어 있지 않습니다. 변경 시 **재생성**.
+- `service_offering_id` (String) CPU/Memory 사양 ID. [`ktcloud_g_product_types`](../data-sources/g_product_types.md)로 조회합니다. 변경 시 재생성하지 않지만 **VM이 정지됐다가 다시 시작됩니다.** 이미 정지된 VM은 정지 상태로 둡니다.
+- `template_id` (String) OS 템플릿 ID. [`ktcloud_g_product_types`](../data-sources/g_product_types.md)로 조회합니다. 변경 시 **재생성**.
+- `disk_offering_id` (String) 루트 디스크 상품 ID. [`ktcloud_g_product_types`](../data-sources/g_product_types.md)로 조회합니다. 생략하면 기본 20GB. 변경 시 **재생성**.
 - `name` (String) VM hostname. 생략하면 임의로 생성됩니다. 변경 시 **재생성**.
 - `display_name` (String) VM 표시 이름. 재생성 없이 변경됩니다.
 - `usage_plan_type` (String) `hourly`(생략 시 기본값), `monthly`, `1year`, `2year`, `3year`. G-G1은 `hourly`, `monthly`, `1year`만 됩니다. 생성 후에는 `hourly`와 `monthly`로만 변경할 수 있습니다.
@@ -79,6 +79,7 @@ resource "ktcloud_g_server" "web" {
 - `os_type` (String) `linux` 또는 `windows`. `root_volume_size`를 지정할 때 필요합니다.
 - `ha_enabled` (Boolean) HA(고가용성) 기능 사용 여부. 재생성 없이 변경됩니다. G-G1에서는 쓸 수 없습니다.
 - `power_state` (String) 유지할 전원 상태. `running` 또는 `stopped`. 생략하면 전원 상태를 관리하지 않습니다.
+- `expunge_on_destroy` (Boolean) `true`면 VM을 삭제할 때(재생성 포함) **완전삭제**합니다. **복구할 수 없습니다.** 생략하면 일반 삭제입니다. G-G1에서는 쓸 수 없습니다.
 - `tags` (Map of String) 태그. 지정하면 이 목록에 없는 기존 태그는 삭제됩니다. 생략하면 태그를 관리하지 않습니다.
 
 ### Read-Only
@@ -93,6 +94,7 @@ resource "ktcloud_g_server" "web" {
 ## 주의사항
 
 - G플랫폼 API는 정지된 VM만 삭제할 수 있어, `terraform destroy`는 VM을 **정지한 뒤 삭제**합니다.
+- VM을 일반 삭제하면 **24시간 동안 같은 `name`(hostname)으로 VM을 만들 수 없습니다.** `name`을 지정한 VM이 재생성되면 기존 VM은 삭제되고 새 VM 생성은 실패할 수 있습니다. 바로 다시 써야 하면 `expunge_on_destroy = true`를 **먼저 apply한 뒤** 삭제하거나 재생성하세요. 완전삭제한 VM은 복구할 수 없습니다.
 - `_rootonly`가 아닌 상품 코드는 데이터 볼륨을 함께 만듭니다. Provider는 이 볼륨을 관리하지 않으므로, 삭제 후 볼륨이 남아 과금되지 않는지 콘솔에서 확인하세요.
 - G-Cloud 매뉴얼에 따르면 월 단위나 1년 약정으로 만든 VM은 **생성 당일 삭제할 수 없습니다.** 시험용 VM은 `hourly`로 만드세요.
 - `service_offering_id`와 `root_volume_size`를 함께 바꾸면 VM을 한 번만 정지합니다.

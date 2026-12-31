@@ -531,7 +531,7 @@ func (r *gVolumeAttachmentResource) Create(ctx context.Context, req resource.Cre
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
 
-	vol, err := r.client.WaitForVolumeJob(ctx, jobID, gVolumeJobTimeout)
+	vol, err := r.client.WaitForAttach(ctx, jobID, volumeID, serverID, gVolumeJobTimeout)
 	if err != nil {
 		resp.Diagnostics.AddError("볼륨 연결 실패", err.Error())
 		return
@@ -548,12 +548,13 @@ func (r *gVolumeAttachmentResource) Read(ctx context.Context, req resource.ReadR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	vol, err := r.client.GetVolume(ctx, state.VolumeID.ValueString())
+	// 조회 지연 때문에 연결된 볼륨을 state 에서 지우지 않도록, 연결 안 됨으로 나오면 한 번 더 확인합니다.
+	vol, attached, err := r.client.WaitVolumeAttached(ctx, state.VolumeID.ValueString(), state.ServerID.ValueString(), 2)
 	if err != nil {
 		resp.Diagnostics.AddError("볼륨 연결 조회 실패", err.Error())
 		return
 	}
-	if vol == nil || vol.ServerID != state.ServerID.ValueString() {
+	if !attached {
 		resp.State.RemoveResource(ctx)
 		return
 	}

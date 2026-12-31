@@ -36,14 +36,15 @@ func TestGDetachOnlyFromExpectedServer(t *testing.T) {
 	}
 
 	c, calls = fakeG(t, map[string][]string{
-		"listVolumes":         {volList("vm1")},
+		// 조회 지연: 연결된 볼륨이 처음에는 분리된 것으로, 분리 후에는 연결된 것으로 나옴
+		"listVolumes":         {volList(""), volList("vm1"), volList("vm1"), volList("")},
 		"detachVolume":        {`{"detachvolumeresponse":{"jobid":"j"}}`},
 		"queryAsyncJobResult": {jobDone},
 	})
 	if err := c.DetachVolume(context.Background(), "v1", "vm1", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(*calls, []string{"listVolumes", "detachVolume", "queryAsyncJobResult"}) {
+	if !reflect.DeepEqual(*calls, []string{"listVolumes", "listVolumes", "detachVolume", "queryAsyncJobResult", "listVolumes", "listVolumes"}) {
 		t.Fatal(*calls)
 	}
 }
@@ -54,12 +55,12 @@ func TestGDeleteVolume(t *testing.T) {
 		t.Fatal("연결된 볼륨을 삭제하면 안 됩니다")
 	}
 
-	// HTTP 200 이어도 success=false 면 실패입니다. (당일 삭제 제한 등)
+	// HTTP 200 이어도 success=false 면 실패입니다.
 	c, _ = fakeG(t, map[string][]string{
 		"listVolumes":  {volList("")},
-		"deleteVolume": {`{"deletevolumeresponse":{"success":"false","displaytext":"same day"}}`},
+		"deleteVolume": {`{"deletevolumeresponse":{"success":"false","displaytext":"delete refused"}}`},
 	})
-	if err := c.DeleteVolume(context.Background(), "v1"); err == nil || !strings.Contains(err.Error(), "same day") {
+	if err := c.DeleteVolume(context.Background(), "v1"); err == nil || !strings.Contains(err.Error(), "delete refused") {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -170,5 +171,16 @@ func TestGRootVolumeShrinkDoesNotStopVM(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(*calls, ","), "stopVirtualMachine") {
 		t.Fatalf("변경할 것이 없는데 VM 을 정지했습니다: %v", *calls)
+	}
+}
+
+func TestGAttachWaitsUntilVisible(t *testing.T) {
+	c, calls := fakeG(t, map[string][]string{
+		"queryAsyncJobResult": {jobDone},
+		"listVolumes":         {volList(""), volList(""), volList("vm1")},
+	})
+	v, err := c.WaitForAttach(context.Background(), "j", "v1", "vm1", time.Minute)
+	if err != nil || v.ServerID != "vm1" || v.DeviceID != "2" || len(*calls) != 4 {
+		t.Fatalf("%+v %v %v", v, err, *calls)
 	}
 }

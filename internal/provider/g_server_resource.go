@@ -64,6 +64,7 @@ type gServerModel struct {
 	OSType            types.String `tfsdk:"os_type"`
 	HAEnabled         types.Bool   `tfsdk:"ha_enabled"`
 	PowerState        types.String `tfsdk:"power_state"`
+	ExpungeOnDestroy  types.Bool   `tfsdk:"expunge_on_destroy"`
 	Tags              types.Map    `tfsdk:"tags"`
 	State             types.String `tfsdk:"state"`
 	PrivateIP         types.String `tfsdk:"private_ip"`
@@ -201,6 +202,12 @@ func (r *gServerResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Optional:            true,
 				MarkdownDescription: "유지할 전원 상태: `running` 또는 `stopped`. 생략하면 전원 상태를 관리하지 않습니다.",
 			},
+			"expunge_on_destroy": schema.BoolAttribute{
+				Optional: true,
+				MarkdownDescription: "`true` 면 VM 을 삭제할 때(재생성 포함) **완전삭제**합니다. **완전삭제한 VM 은 복구할 수 없습니다.** " +
+					"생략하거나 `false` 면 일반 삭제이며, 24시간 동안 같은 `name` 으로 VM 을 만들 수 없습니다. " +
+					"삭제하기 전에 먼저 apply 되어 있어야 적용됩니다. G-G1 에서는 쓸 수 없습니다.",
+			},
 			"tags":       gTagsAttribute(),
 			"state":      schema.StringAttribute{Computed: true, MarkdownDescription: "VM 상태 (`Running`, `Stopped` 등)."},
 			"private_ip": schema.StringAttribute{Computed: true, MarkdownDescription: "기본 NIC 의 사설 IP."},
@@ -302,6 +309,10 @@ func (r *gServerResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		if !config.HAEnabled.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root("ha_enabled"), "G-G1 에서 쓸 수 없는 값",
 				"G-Cloud API 매뉴얼에 HA 설정 기능이 없습니다.")
+		}
+		if config.ExpungeOnDestroy.ValueBool() {
+			resp.Diagnostics.AddAttributeError(path.Root("expunge_on_destroy"), "G-G1 에서 쓸 수 없는 값",
+				"G-Cloud API 매뉴얼에 완전삭제 기능이 없습니다.")
 		}
 	}
 
@@ -408,7 +419,8 @@ func (r *gServerResource) Create(ctx context.Context, req resource.CreateRequest
 	state := withoutPostCreate(plan)
 	applyGServer(&state, vm)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	plan.ServiceOfferingID = state.ServiceOfferingID
+	// 최초 비밀번호는 이 응답에만 있으므로, 다시 조회하기 전에 plan 에도 채워 둡니다.
+	applyGServer(&plan, vm)
 	r.applySettings(ctx, &plan, &state, vm, &resp.State, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		resp.Diagnostics.AddWarning("VM 은 생성됨",
@@ -630,7 +642,7 @@ func (r *gServerResource) Delete(ctx context.Context, req resource.DeleteRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.DestroyServer(ctx, state.ID.ValueString(), gServerActionTimeout); err != nil {
+	if err := r.client.DestroyServer(ctx, state.ID.ValueString(), state.ExpungeOnDestroy.ValueBool(), gServerActionTimeout); err != nil {
 		resp.Diagnostics.AddError("VM 삭제 실패", err.Error())
 	}
 }
